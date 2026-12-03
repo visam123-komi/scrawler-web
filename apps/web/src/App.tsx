@@ -83,7 +83,6 @@ function AppLayout({ children }: { children: React.ReactNode }) {
     <div className={collapsed ? "app-shell collapsed" : "app-shell"}>
       <aside className="sidebar">
         <Link className="brand" to="/" aria-label="Scrawler dashboard">
-          <span className="brand-mark"><Globe2 size={18} /></span>
           <span className="brand-name">Scrawler</span>
         </Link>
         <nav className="main-nav" aria-label="Main navigation">

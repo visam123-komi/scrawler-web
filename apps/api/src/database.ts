@@ -1,15 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AiTask, AnalysisReport, AssetCategory, AssetDownloadStatus, CreateProjectInput, CrawlAsset, CrawlAssetReport, CrawledPage, CrawlRun, EvidenceRecord, Notification, PlatformStatus, Project, ReconstructionRun, ValidationRun } from "@extractor/shared";
+import type { AiTask, AnalysisReport, AssetCategory, AssetDownloadStatus, CreateProjectInput, CrawlAsset, CrawlAssetFilters, CrawlAssetReport, CrawledPage, CrawlRun, EvidenceRecord, Notification, PlatformStatus, Project, ReconstructionRun, ValidationRun } from "@extractor/shared";
 import { randomUUID } from "node:crypto";
-
-interface CrawlAssetFilters {
-  category?: AssetCategory;
-  status?: AssetDownloadStatus;
-  limit?: number;
-  offset?: number;
-}
 
 export class Database {
   private readonly db: DatabaseSync;
@@ -234,6 +227,43 @@ export class Database {
       "SELECT id, name, target_url, status, created_at, updated_at FROM projects ORDER BY updated_at DESC"
     ).all();
     return rows.map((row) => this.toProject(row));
+  }
+
+  listProjectsWithSummary(): Project[] {
+    const projects = this.listProjects();
+    return projects.map((project) => {
+      const latestRunRow = this.db.prepare(
+        "SELECT id, status, pages_crawled, max_pages, created_at FROM crawl_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT 1"
+      ).get(project.id);
+      const latestCrawl = latestRunRow
+        ? {
+            id: String(latestRunRow.id),
+            status: String(latestRunRow.status) as CrawlRun["status"],
+            pagesCrawled: Number(latestRunRow.pages_crawled),
+            maxPages: Number(latestRunRow.max_pages),
+            createdAt: String(latestRunRow.created_at)
+          }
+        : null;
+      let latestAnalysis: Project["latestAnalysis"] = null;
+      if (latestCrawl) {
+        const reportRow = this.db.prepare(
+          "SELECT id, framework_detections, design_tokens FROM analysis_reports WHERE run_id = ? ORDER BY created_at DESC LIMIT 1"
+        ).get(latestCrawl.id);
+        if (reportRow) {
+          const frameworks = JSON.parse(String(reportRow.framework_detections)) as Array<{ name: string }>;
+          const tokens = JSON.parse(String(reportRow.design_tokens)) as { colors?: string[] };
+          const evidenceCountRow = this.db.prepare(
+            "SELECT COUNT(*) AS count FROM evidence_records WHERE report_id = ?"
+          ).get(String(reportRow.id));
+          latestAnalysis = {
+            frameworkNames: frameworks.map((item) => item.name),
+            colorCount: Array.isArray(tokens.colors) ? tokens.colors.length : 0,
+            evidenceCount: Number(evidenceCountRow?.count ?? 0)
+          };
+        }
+      }
+      return { ...project, latestCrawl, latestAnalysis };
+    });
   }
 
   getProject(id: string): Project | undefined {
@@ -467,9 +497,24 @@ export class Database {
     return next;
   }
 
+  getCrawlAssetById(runId: string, assetId: string): CrawlAsset | undefined {
+    const row = this.db.prepare("SELECT * FROM crawl_assets WHERE run_id = ? AND id = ?").get(runId, assetId);
+    return row ? this.toCrawlAsset(row) : undefined;
+  }
+
   listCrawlAssets(runId: string, filters: CrawlAssetFilters = {}): CrawlAsset[] {
     const { where, parameters } = this.crawlAssetWhere(runId, filters);
-    let query = `SELECT * FROM crawl_assets WHERE ${where} ORDER BY discovered_at, rowid`;
+    const sortColumns: Record<NonNullable<CrawlAssetFilters["sortBy"]>, string> = {
+      discoveredAt: "discovered_at",
+      filename: "LOWER(COALESCE(filename, url))",
+      category: "category",
+      status: "download_status",
+      sizeBytes: "COALESCE(size_bytes, -1)",
+      mimeType: "LOWER(COALESCE(mime_type, ''))"
+    };
+    const sortColumn = filters.sortBy ? sortColumns[filters.sortBy] : "discovered_at";
+    const sortDir = filters.sortDir === "desc" ? "DESC" : "ASC";
+    let query = `SELECT * FROM crawl_assets WHERE ${where} ORDER BY ${sortColumn} ${sortDir}, rowid ${sortDir}`;
     if (filters.limit !== undefined) {
       query += " LIMIT ? OFFSET ?";
       parameters.push(filters.limit, filters.offset ?? 0);
@@ -480,7 +525,7 @@ export class Database {
     return this.db.prepare(query).all(...parameters).map((row) => this.toCrawlAsset(row));
   }
 
-  countCrawlAssets(runId: string, filters: Pick<CrawlAssetFilters, "category" | "status"> = {}): number {
+  countCrawlAssets(runId: string, filters: Partial<Pick<CrawlAssetFilters, "category" | "status" | "mime" | "sourcePage">> = {}): number {
     const { where, parameters } = this.crawlAssetWhere(runId, filters);
     const row = this.db.prepare(`SELECT COUNT(*) AS count FROM crawl_assets WHERE ${where}`).get(...parameters);
     return Number(row?.count ?? 0);
@@ -488,7 +533,7 @@ export class Database {
 
   private crawlAssetWhere(
     runId: string,
-    filters: Pick<CrawlAssetFilters, "category" | "status">
+    filters: Partial<Pick<CrawlAssetFilters, "category" | "status" | "mime" | "sourcePage">>
   ): { where: string; parameters: Array<string | number> } {
     const clauses = ["run_id = ?"];
     const parameters: Array<string | number> = [runId];
@@ -499,6 +544,14 @@ export class Database {
     if (filters.status) {
       clauses.push("download_status = ?");
       parameters.push(filters.status);
+    }
+    if (filters.mime) {
+      clauses.push("LOWER(COALESCE(mime_type, '')) LIKE ?");
+      parameters.push(`%${filters.mime.toLowerCase()}%`);
+    }
+    if (filters.sourcePage) {
+      clauses.push("LOWER(source_pages) LIKE ?");
+      parameters.push(`%${filters.sourcePage.toLowerCase()}%`);
     }
     return { where: clauses.join(" AND "), parameters };
   }

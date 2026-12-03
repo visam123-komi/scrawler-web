@@ -7,6 +7,18 @@ export interface Project {
   status: ProjectStatus;
   createdAt: string;
   updatedAt: string;
+  latestCrawl?: {
+    id: string;
+    status: CrawlStatus;
+    pagesCrawled: number;
+    maxPages: number;
+    createdAt: string;
+  } | null;
+  latestAnalysis?: {
+    frameworkNames: string[];
+    colorCount: number;
+    evidenceCount: number;
+  } | null;
 }
 
 export interface CreateProjectInput {
@@ -116,9 +128,16 @@ export interface CrawlAssetReport {
 
 export type CrawlAssetSummary = Omit<CrawlAsset, "archivePath" | "storagePath">;
 
+export type CrawlAssetSortField = "discoveredAt" | "filename" | "category" | "status" | "sizeBytes" | "mimeType";
+export type SortDirection = "asc" | "desc";
+
 export interface CrawlAssetFilters {
   category?: AssetCategory;
   status?: AssetDownloadStatus;
+  mime?: string;
+  sourcePage?: string;
+  sortBy?: CrawlAssetSortField;
+  sortDir?: SortDirection;
   limit?: number;
   offset?: number;
 }

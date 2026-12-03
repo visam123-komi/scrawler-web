@@ -56,6 +56,10 @@ export async function getCrawlAssets(id: string, filters: CrawlAssetFilters = {}
   const query = new URLSearchParams();
   if (filters.category) query.set("category", filters.category);
   if (filters.status) query.set("status", filters.status);
+  if (filters.mime) query.set("mime", filters.mime);
+  if (filters.sourcePage) query.set("sourcePage", filters.sourcePage);
+  if (filters.sortBy) query.set("sortBy", filters.sortBy);
+  if (filters.sortDir) query.set("sortDir", filters.sortDir);
   if (filters.limit !== undefined) query.set("limit", String(filters.limit));
   if (filters.offset !== undefined) query.set("offset", String(filters.offset));
   const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -66,6 +70,10 @@ export async function getCrawlAssets(id: string, filters: CrawlAssetFilters = {}
     throw new Error(message ?? "Could not load crawl assets");
   }
   return data as CrawlAssetListResult;
+}
+
+export function getCrawlAssetContentUrl(runId: string, assetId: string): string {
+  return `/api/crawl-runs/${encodeURIComponent(runId)}/assets/${encodeURIComponent(assetId)}/content`;
 }
 
 export async function fetchCrawlArchive(id: string): Promise<Response> {

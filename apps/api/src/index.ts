@@ -7,7 +7,9 @@ import type {
   AssetDownloadStatus,
   CreateProjectInput,
   CrawlAsset,
-  CrawlAssetListResult
+  CrawlAssetListResult,
+  CrawlAssetSortField,
+  SortDirection
 } from "@extractor/shared";
 import { Crawler } from "./crawler.js";
 import { assertPublicHttpUrl } from "./url-safety.js";
@@ -24,6 +26,29 @@ const assetCategories: AssetCategory[] = [
   "image", "font", "stylesheet", "script", "media", "data", "model", "document", "other", "unknown"
 ];
 const assetStatuses: AssetDownloadStatus[] = ["pending", "downloaded", "failed", "skipped", "blocked"];
+const assetSortFields: CrawlAssetSortField[] = ["discoveredAt", "filename", "category", "status", "sizeBytes", "mimeType"];
+const safePreviewMimeTypes = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/svg+xml",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/wav",
+  "audio/webm",
+  "video/mp4",
+  "video/webm",
+  "video/ogg"
+]);
+
+function isAssetSortField(value: string): value is CrawlAssetSortField {
+  return assetSortFields.includes(value as CrawlAssetSortField);
+}
 
 function isAssetCategory(value: string): value is AssetCategory {
   return assetCategories.includes(value as AssetCategory);
@@ -211,7 +236,7 @@ export function buildServer(database = new Database(config.databasePath), artifa
     timestamp: new Date().toISOString()
   }));
 
-  app.get("/api/projects", async () => ({ projects: database.listProjects() }));
+  app.get("/api/projects", async () => ({ projects: database.listProjectsWithSummary() }));
 
   app.get<{ Params: { id: string } }>("/api/projects/:id", async (request, reply) => {
     const project = database.getProject(request.params.id);
@@ -284,7 +309,16 @@ export function buildServer(database = new Database(config.databasePath), artifa
 
   app.get<{
     Params: { id: string };
-    Querystring: { category?: string; limit?: string; offset?: string; status?: string };
+    Querystring: {
+      category?: string;
+      limit?: string;
+      offset?: string;
+      status?: string;
+      mime?: string;
+      sourcePage?: string;
+      sortBy?: string;
+      sortDir?: string;
+    };
   }>("/api/crawl-runs/:id/assets", async (request, reply) => {
     const run = database.getCrawlRun(request.params.id);
     if (!run) {
@@ -305,12 +339,29 @@ export function buildServer(database = new Database(config.databasePath), artifa
     if (request.query.status !== undefined && !isAssetStatus(request.query.status)) {
       return reply.code(400).send({ error: { code: "INVALID_ASSET_STATUS", message: "Unknown asset download status" } });
     }
+    if (request.query.sortBy !== undefined && !isAssetSortField(request.query.sortBy)) {
+      return reply.code(400).send({ error: { code: "INVALID_ASSET_SORT", message: "Unknown asset sort field" } });
+    }
+    const sortDir: SortDirection | undefined = request.query.sortDir === "desc"
+      ? "desc"
+      : request.query.sortDir === "asc"
+        ? "asc"
+        : undefined;
+    if (request.query.sortDir !== undefined && sortDir === undefined) {
+      return reply.code(400).send({ error: { code: "INVALID_ASSET_SORT_DIR", message: "Sort direction must be asc or desc" } });
+    }
 
+    const mime = request.query.mime?.trim();
+    const sourcePage = request.query.sourcePage?.trim();
     const filters = {
       limit,
       offset,
       ...(request.query.category ? { category: request.query.category } : {}),
-      ...(request.query.status ? { status: request.query.status } : {})
+      ...(request.query.status ? { status: request.query.status } : {}),
+      ...(mime ? { mime } : {}),
+      ...(sourcePage ? { sourcePage } : {}),
+      ...(request.query.sortBy ? { sortBy: request.query.sortBy } : {}),
+      ...(sortDir ? { sortDir } : {})
     };
     const result: CrawlAssetListResult = {
       assets: database.listCrawlAssets(run.id, filters).map(toCrawlAssetSummary),
@@ -322,6 +373,32 @@ export function buildServer(database = new Database(config.databasePath), artifa
       }
     };
     return result;
+  });
+
+  app.get<{ Params: { id: string; assetId: string } }>("/api/crawl-runs/:id/assets/:assetId/content", async (request, reply) => {
+    const asset = database.getCrawlAssetById(request.params.id, request.params.assetId);
+    if (!asset) {
+      return reply.code(404).send({ error: { code: "ASSET_NOT_FOUND", message: "Asset not found" } });
+    }
+    if (asset.downloadStatus !== "downloaded" || !asset.storagePath) {
+      return reply.code(404).send({ error: { code: "ASSET_CONTENT_UNAVAILABLE", message: "Asset content is not available" } });
+    }
+    const mime = (asset.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!safePreviewMimeTypes.has(mime)) {
+      return reply.code(415).send({ error: { code: "UNSUPPORTED_PREVIEW_TYPE", message: "Preview is only available for supported image, SVG, audio, and video assets" } });
+    }
+    const root = path.resolve(artifactsPath);
+    const resolved = path.resolve(asset.storagePath);
+    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+      return reply.code(403).send({ error: { code: "INVALID_ASSET_PATH", message: "Asset path is outside artifacts root" } });
+    }
+    if (!fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+      return reply.code(404).send({ error: { code: "ASSET_FILE_MISSING", message: "Asset file not found on disk" } });
+    }
+    reply.header("Content-Type", mime);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    return reply.send(fs.readFileSync(resolved));
   });
 
   app.get<{ Params: { id: string } }>("/api/crawl-runs/:id/archive.zip", async (request, reply) => {

@@ -24,6 +24,8 @@ import {
 } from "./api";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { Modal } from "./components/Modal";
+import { Skeleton } from "./components/Skeleton";
+import { ToastProvider, useToast } from "./components/Toast";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 
 type TopbarContextValue = {
@@ -172,7 +174,37 @@ function Dashboard() {
 
       {error && <div className="notice error" role="alert">{error}</div>}
 
-      <section className="metrics" aria-label="Workspace metrics">
+      {loading && (
+        <div className="stack-lg">
+          <section className="metrics" aria-label="Workspace metrics">
+            <article><span className="skeleton-wide" /></article>
+            <article><span className="skeleton-wide" /></article>
+            <article><span className="skeleton-wide" /></article>
+            <article><span className="skeleton-wide" /></article>
+          </section>
+          <div className="dashboard-grid">
+            <section className="panel">
+              <div className="panel-heading"><h2>Recent projects</h2></div>
+              <div className="skeleton-list">
+                <div className="skeleton-row" style={{ height: "64px" }} />
+                <div className="skeleton-row" style={{ height: "64px" }} />
+                <div className="skeleton-row" style={{ height: "64px" }} />
+              </div>
+            </section>
+            <section className="panel">
+              <div className="panel-heading"><h2>Quick actions</h2></div>
+              <div className="skeleton-list">
+                <div className="skeleton-row" style={{ height: "42px" }} />
+                <div className="skeleton-row" style={{ height: "42px" }} />
+                <div className="skeleton-row" style={{ height: "42px" }} />
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {!loading && (
+        <section className="metrics" aria-label="Workspace metrics">
         <article>
           <span>Projects</span>
           <strong>{loading ? "—" : platformStatus?.projects ?? projects.length}</strong>
@@ -194,6 +226,7 @@ function Dashboard() {
           <small>Recorded checks</small>
         </article>
       </section>
+      )}
 
       <div className="dashboard-grid">
         <section className="panel">
@@ -265,6 +298,7 @@ function Dashboard() {
 
 function Projects() {
   const navigate = useNavigate();
+  const { pushToast } = useToast();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -291,10 +325,13 @@ function Projects() {
     setDeleting(true);
     try {
       await deleteProject(pendingDelete.id);
+      pushToast(`Deleted "${pendingDelete.name}"`, "success");
       setPendingDelete(null);
       await refresh();
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not delete project");
+      const msg = requestError instanceof Error ? requestError.message : "Could not delete project";
+      setError(msg);
+      pushToast(msg, "error");
     } finally {
       setDeleting(false);
     }
@@ -315,7 +352,11 @@ function Projects() {
       {error && <div className="notice error" role="alert">{error}</div>}
 
       {loading ? (
-        <div className="panel empty-row">Loading projects…</div>
+        <div className="project-card-grid" aria-label="Loading projects">
+          <div className="panel skeleton-wide" style={{ height: "260px" }} />
+          <div className="panel skeleton-wide" style={{ height: "260px" }} />
+          <div className="panel skeleton-wide" style={{ height: "260px" }} />
+        </div>
       ) : projects.length === 0 ? (
         <div className="panel empty-state">
           <span className="empty-icon"><FolderKanban size={22} /></span>
@@ -608,16 +649,18 @@ function AiSettings() {
 
 export default function App() {
   return (
-    <AppLayout>
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/projects" element={<Projects />} />
-        <Route path="/projects/new" element={<NewProject />} />
-        <Route path="/projects/:id" element={<ProjectRouteWrapper />} />
-        <Route path="/settings" element={<AiSettings />} />
-        <Route path="/ai" element={<AiSettings />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </AppLayout>
+    <ToastProvider>
+      <AppLayout>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/projects" element={<Projects />} />
+          <Route path="/projects/new" element={<NewProject />} />
+          <Route path="/projects/:id" element={<ProjectRouteWrapper />} />
+          <Route path="/settings" element={<AiSettings />} />
+          <Route path="/ai" element={<AiSettings />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AppLayout>
+    </ToastProvider>
   );
 }

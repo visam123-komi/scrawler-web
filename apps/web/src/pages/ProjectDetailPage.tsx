@@ -23,7 +23,9 @@ import {
   startReconstruction
 } from "../api";
 import { AssetInventoryPanel, formatAssetBytes } from "../components/AssetInventoryPanel";
+import { Skeleton } from "../components/Skeleton";
 import { StudioWorkspace } from "../components/StudioWorkspace";
+import { useToast } from "../components/Toast";
 
 type ProjectTab = "overview" | "crawl" | "assets" | "analysis" | "reconstruction" | "studio";
 
@@ -53,6 +55,7 @@ interface ProjectDetailPageProps {
 
 export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   const { id = "" } = useParams();
+  const { pushToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab") as ProjectTab | null;
   const activeTab: ProjectTab = PROJECT_TABS.some((t) => t.id === tabParam) ? (tabParam as ProjectTab) : "overview";
@@ -150,6 +153,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     setError("");
     try {
       const newRun = await startCrawl(id, maxPages, maxDepth);
+      pushToast("Crawl started.", "success");
       await refresh(newRun.id);
       setTab("crawl");
     } catch (requestError) {
@@ -162,6 +166,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     setError("");
     try {
       await cancelCrawl(selected.run.id);
+      pushToast("Crawl cancellation requested.", "info");
       await refresh(selected.run.id);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not cancel crawl");
@@ -205,6 +210,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     setError("");
     try {
       setAnalysis(await generateAnalysis(selected.run.id));
+      pushToast("Analysis updated.", "success");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not analyze crawl");
     }
@@ -215,6 +221,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     setError("");
     try {
       const created = await startReconstruction(selected.run.id);
+      pushToast("Reconstruction started.", "success");
       const list = await getReconstructions(selected.run.id);
       setReconstructions(list);
       if (created.status === "completed") {
@@ -241,7 +248,15 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   }
 
   if (loading && !project) {
-    return <div className="page"><div className="panel empty-row">Loading project…</div></div>;
+    return (
+      <div className="page">
+        <div className="panel">
+          <div className="skeleton-wide" style={{ height: "48px", width: "200px" }} />
+          <div className="skeleton-wide" style={{ height: "32px", width: "320px", marginTop: "12px" }} />
+          <div className="skeleton-wide" style={{ height: "20px", width: "100%", marginTop: "8px" }} />
+        </div>
+      </div>
+    );
   }
   if (!project) {
     return <div className="page"><div className="notice error">{error || "Project not found"}</div></div>;

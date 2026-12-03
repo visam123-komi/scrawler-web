@@ -27,6 +27,7 @@ import {
   validateReconstruction
 } from "../api";
 import { Modal } from "./Modal";
+import { useToast } from "./Toast";
 
 interface StudioWorkspaceProps {
   reconstruction: ReconstructionRun;
@@ -45,8 +46,9 @@ export function StudioWorkspace({ reconstruction, onError }: StudioWorkspaceProp
   const [preview, setPreview] = useState<{ available: boolean; indexPath: string; viewports: Array<{ name: string; width: number; height: number }> } | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
 
-  const [showExplorer, setShowExplorer] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
+  const { pushToast } = useToast();
+  const [showExplorer, setShowExplorer] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 760 : true));
+  const [showInspector, setShowInspector] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 960 : true));
   const [showConsole, setShowConsole] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<StudioCheckpoint | null>(null);
   const [busyAction, setBusyAction] = useState("");
@@ -100,6 +102,7 @@ export function StudioWorkspace({ reconstruction, onError }: StudioWorkspaceProp
       await saveStudioFile(reconstruction.id, selectedFile, fileContent);
       setSavedContent(fileContent);
       setStatusMessage(`Saved ${selectedFile}`);
+      pushToast(`Saved ${selectedFile}`, "success");
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Could not save file");
     } finally {
@@ -113,6 +116,7 @@ export function StudioWorkspace({ reconstruction, onError }: StudioWorkspaceProp
       await createCheckpoint(reconstruction.id, `Checkpoint ${new Date().toLocaleTimeString()}`);
       setCheckpoints(await getCheckpoints(reconstruction.id));
       setStatusMessage("Created checkpoint.");
+      pushToast("Checkpoint created.", "success");
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Could not create checkpoint");
     } finally {
@@ -128,6 +132,7 @@ export function StudioWorkspace({ reconstruction, onError }: StudioWorkspaceProp
       setPendingRestore(null);
       await loadWorkspace();
       setStatusMessage(`Restored checkpoint "${pendingRestore.label}".`);
+      pushToast(`Restored checkpoint "${pendingRestore.label}".`, "success");
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Could not restore checkpoint");
     } finally {
@@ -142,6 +147,7 @@ export function StudioWorkspace({ reconstruction, onError }: StudioWorkspaceProp
       const result = await buildStudio(reconstruction.id);
       setBuildOutput(result.output || (result.success ? "Build completed with no output." : "Build failed."));
       setStatusMessage(result.success ? "Build succeeded." : "Build failed — see console.");
+      pushToast(result.success ? "Studio build succeeded." : "Studio build failed.", result.success ? "success" : "error");
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Could not build reconstruction");
     } finally {

@@ -280,7 +280,12 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
         )}
 
         {loading && !result ? (
-          <div className="empty-row">Loading asset inventory…</div>
+          <div className="skeleton-list" aria-label="Loading asset inventory">
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+          </div>
         ) : result && result.assets.length > 0 ? (
           <div className="table-scroll">
             <table className="data-table asset-table">
@@ -325,8 +330,15 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
                   return (
                     <tr
                       key={asset.id}
+                      tabIndex={0}
                       className={selectedAsset?.id === asset.id ? "selected-row" : ""}
                       onClick={() => setSelectedAsset(asset)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedAsset(asset);
+                        }
+                      }}
                     >
                       <td className="cell-primary">
                         <strong title={asset.filename ?? asset.url}>{asset.filename ?? asset.url}</strong>

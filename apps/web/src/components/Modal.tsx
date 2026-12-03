@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 
 interface ModalProps {
@@ -10,13 +10,21 @@ interface ModalProps {
 }
 
 export function Modal({ open, title, onClose, children, variant = "modal" }: ModalProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus();
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      previousFocus?.focus?.();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -26,6 +34,8 @@ export function Modal({ open, title, onClose, children, variant = "modal" }: Mod
   return (
     <div className={variant === "drawer" ? "dialog-backdrop drawer-backdrop" : "dialog-backdrop"} onClick={onClose}>
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={variant === "drawer" ? "drawer-panel" : "modal-panel"}
         role="dialog"
         aria-modal="true"

@@ -1093,3 +1093,76 @@ main { min-height: calc(100vh - 58px); background: var(--bg-canvas); }
   .reconstruction-card-top { grid-template-columns: 1fr; }
   .ai-status { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Phase 9 — Skeleton loading states */
+.skeleton { display: block; min-height: 1em; border-radius: var(--radius-sm); background: var(--surface-secondary); animation: skeleton-pulse 1.4s ease-in-out infinite; }
+.skeleton-list { display: grid; gap: 4px; }
+.skeleton-row { height: 14px; border-radius: var(--radius-sm); background: var(--surface-secondary); animation: skeleton-pulse 1.4s ease-in-out infinite; }
+.skeleton-text { height: 12px; border-radius: var(--radius-sm); background: var(--surface-secondary); animation: skeleton-pulse 1.4s ease-in-out infinite; }
+.skeleton-circle { width: 32px; height: 32px; border-radius: 50%; background: var(--surface-secondary); animation: skeleton-pulse 1.4s ease-in-out infinite; }
+.skeleton-wide { width: 100%; height: 16px; border-radius: var(--radius-sm); background: var(--surface-secondary); animation: skeleton-pulse 1.4s ease-in-out infinite; }
+
+@keyframes skeleton-pulse {
+  0% { opacity: 0.6; }
+  50% { opacity: 0.3; }
+  100% { opacity: 0.6; }
+}
+
+/* Phase 9 — Toast positioning and styling */
+.toast-region {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-primary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  min-width: 260px;
+  max-width: 420px;
+  box-shadow: var(--shadow-md);
+}
+.toast-item.success { border-color: var(--status-success-border); color: var(--status-success-text); background: var(--status-success-bg); }
+.toast-item.error { border-color: var(--status-danger-border); color: var(--status-danger-text); background: var(--status-danger-bg); }
+.toast-item.info { border-color: var(--accent-border); color: var(--text-silver); background: var(--surface-secondary); }
+.toast-close {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.toast-close:hover { opacity: 1; background: var(--surface-hover); }
+
+/* Phase 9 — Focus-visible enhancements for interactive rows */
+.asset-table tbody tr:focus-visible,
+.run-row:focus-visible,
+.page-table article:focus-visible,
+.expandable-page-row:focus-visible {
+  outline: 2px solid var(--text-silver);
+  outline-offset: 2px;
+  background: var(--surface-hover);
+}
+
+/* Phase 9 — Ensure no horizontal overflow on tables and containers */
+.table-scroll, .page-table, .asset-list, .run-list {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}

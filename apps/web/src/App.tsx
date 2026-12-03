@@ -1,23 +1,19 @@
-import { useEffect, useState } from "react";
-import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { createContext, useContext, useEffect, useState } from "react";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
-  Bell,
   Boxes,
-  ChevronDown,
   Download,
   FolderKanban,
   Globe2,
-  History,
   LayoutDashboard,
-  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
-  Search,
-  Settings,
   Sparkles,
   Trash2
 } from "lucide-react";
-import type { AiProviderStatus, AiTask, AnalysisReport, AssetCategory, AssetDownloadStatus, CrawledPage, CrawlRun, LocalAuthStatus, Notification, PlatformStatus, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
+import type { AiProviderStatus, AiTask, AnalysisReport, AssetCategory, AssetDownloadStatus, CrawledPage, CrawlRun, LocalAuthStatus, PlatformStatus, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
 import {
   buildStudio,
   cancelCrawl,
@@ -27,12 +23,10 @@ import {
   deleteProject,
   generateAnalysis,
   getPlatformStatus,
-  getNotifications,
   getLocalAuth,
   getGitStatus,
   getPreview,
   initGit,
-  markNotificationRead,
   getAnalysis,
   getAiStatus,
   getAiTasks,
@@ -47,7 +41,6 @@ import {
   getStudioFile,
   getStudioFiles,
   getValidations,
-  searchProjects,
   restoreCheckpoint,
   saveStudioFile,
   startCrawl,
@@ -61,71 +54,111 @@ type SaveFilePickerWindow = Window & {
   }>;
 };
 
+type TopbarContextValue = {
+  projectTitle: string | null;
+  setProjectTitle: (title: string | null) => void;
+};
+
+const TopbarContext = createContext<TopbarContextValue>({
+  projectTitle: null,
+  setProjectTitle: () => {}
+});
+
 function AppLayout({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [searchText, setSearchText] = useState("");
-  const [searchResults, setSearchResults] = useState<Array<{ type: string; id: string; title: string; detail: string }>>([]);
+  const [projectTitle, setProjectTitle] = useState<string | null>(null);
+  const location = useLocation();
+
   useEffect(() => {
-    void getNotifications().then(setNotifications).catch(() => setNotifications([]));
-  }, []);
-  useEffect(() => {
-    if (!searchText.trim()) {
-      setSearchResults([]);
-      return;
+    if (!location.pathname.startsWith("/projects/")) {
+      setProjectTitle(null);
     }
-    const timer = window.setTimeout(() => {
-      void searchProjects(searchText).then(setSearchResults).catch(() => setSearchResults([]));
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [searchText]);
+  }, [location.pathname]);
+
+  let topbarTitle = "Overview";
+  let breadcrumb: Array<{ label: string; to?: string }> = [{ label: "Workspace" }];
+  let topbarAction: React.ReactNode = (
+    <Link className="secondary-button topbar-cta" to="/projects/new">
+      <Plus size={15} />
+      <span>New project</span>
+    </Link>
+  );
+
+  if (location.pathname === "/projects") {
+    topbarTitle = "Projects";
+    breadcrumb = [{ label: "Workspace", to: "/" }, { label: "Projects" }];
+  } else if (location.pathname === "/projects/new") {
+    topbarTitle = "New project";
+    breadcrumb = [{ label: "Projects", to: "/projects" }, { label: "New project" }];
+    topbarAction = (
+      <Link className="secondary-button topbar-cta" to="/projects">
+        <span>All projects</span>
+      </Link>
+    );
+  } else if (location.pathname.startsWith("/projects/")) {
+    topbarTitle = projectTitle ?? "Project detail";
+    breadcrumb = [{ label: "Projects", to: "/projects" }, { label: topbarTitle }];
+    topbarAction = (
+      <Link className="secondary-button topbar-cta" to="/projects">
+        <span>All projects</span>
+      </Link>
+    );
+  } else if (location.pathname === "/settings" || location.pathname === "/ai") {
+    topbarTitle = "AI Configuration";
+    breadcrumb = [{ label: "Workspace", to: "/" }, { label: "AI Configuration" }];
+    topbarAction = null;
+  }
+
   return (
-    <div className={collapsed ? "app-shell collapsed" : "app-shell"}>
-      <aside className="sidebar">
-        <Link className="brand" to="/" aria-label="Scrawler dashboard">
-          <span className="brand-name">Scrawler</span>
-        </Link>
-        <nav className="main-nav" aria-label="Main navigation">
-          <NavLink to="/" end><LayoutDashboard size={18} /><span>Overview</span></NavLink>
-          <NavLink to="/projects"><FolderKanban size={18} /><span>Projects</span></NavLink>
-          <NavLink to="/activity"><Activity size={18} /><span>Activity</span></NavLink>
-          <NavLink to="/history"><History size={18} /><span>History</span></NavLink>
-        </nav>
-        <div className="sidebar-divider" />
-        <nav className="main-nav" aria-label="Workspace navigation">
-          <NavLink to="/settings"><Settings size={18} /><span>Settings</span></NavLink>
-        </nav>
-        <button className="collapse-button" onClick={() => setCollapsed((value) => !value)} aria-label="Toggle sidebar">
-          <Menu size={17} />
-        </button>
-      </aside>
-      <div className="workspace">
-        <header className="topbar">
-          <button className="project-picker" aria-label="Choose workspace">
-            <span>Personal workspace</span><ChevronDown size={15} />
+    <TopbarContext.Provider value={{ projectTitle, setProjectTitle }}>
+      <div className={collapsed ? "app-shell collapsed" : "app-shell"}>
+        <aside className="sidebar">
+          <Link className="brand" to="/" aria-label="Scrawler overview">
+            <span className="brand-name">Scrawler</span>
+          </Link>
+          <nav className="main-nav" aria-label="Main navigation">
+            <NavLink to="/" end title="Overview" aria-label="Overview">
+              <LayoutDashboard size={18} />
+              <span>Overview</span>
+            </NavLink>
+            <NavLink to="/projects" title="Projects" aria-label="Projects">
+              <FolderKanban size={18} />
+              <span>Projects</span>
+            </NavLink>
+            <NavLink to="/settings" title="AI Configuration" aria-label="AI Configuration">
+              <Sparkles size={18} />
+              <span>AI Configuration</span>
+            </NavLink>
+          </nav>
+          <button
+            type="button"
+            className="collapse-button"
+            onClick={() => setCollapsed((value) => !value)}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
-          <div className="topbar-actions">
-            <label className="search">
-              <Search size={15} />
-              <input aria-label="Global search" placeholder="Search" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
-              <kbd>⌘ K</kbd>
-            </label>
-            <button className="icon-button" aria-label="Notifications" onClick={() => void getNotifications().then(setNotifications)}><Bell size={17} />{notifications.some((item) => !item.read) && <span className="notification-dot" />}</button>
-            <button className="avatar" aria-label="Account menu">RM</button>
-          </div>
-          {searchResults.length > 0 && (
-            <div className="global-results">
-              {searchResults.map((result) => (
-                <Link key={result.id} to={`/projects/${result.id}`} onClick={() => setSearchText("")}>
-                  <strong>{result.title}</strong><small>{result.detail}</small>
-                </Link>
-              ))}
+        </aside>
+        <div className="workspace">
+          <header className="topbar">
+            <div className="topbar-context">
+              <nav className="topbar-breadcrumb" aria-label="Breadcrumb">
+                {breadcrumb.map((item, index) => (
+                  <span key={`${item.label}-${index}`} className="topbar-crumb">
+                    {index > 0 && <span aria-hidden="true">/</span>}
+                    {item.to ? <Link to={item.to}>{item.label}</Link> : <span>{item.label}</span>}
+                  </span>
+                ))}
+              </nav>
+              <strong className="topbar-title">{topbarTitle}</strong>
             </div>
-          )}
-        </header>
-        <main>{children}</main>
+            {topbarAction && <div className="topbar-actions">{topbarAction}</div>}
+          </header>
+          <main>{children}</main>
+        </div>
       </div>
-    </div>
+    </TopbarContext.Provider>
   );
 }
 
@@ -177,7 +210,7 @@ function Dashboard() {
 
       <div className="dashboard-grid">
         <section className="panel">
-          <div className="panel-heading"><h2>Crawl activity</h2><button className="text-button">Live</button></div>
+          <div className="panel-heading"><h2>Crawl activity</h2></div>
           {loading ? <div className="empty-row">Loading activity…</div> : <div className="empty-row">
             <Activity size={20} /><span>No crawl activity yet</span>
           </div>}
@@ -456,6 +489,7 @@ function AssetInventory({ runId, runStatus }: { runId: string; runStatus: CrawlR
 
 function ProjectOverview() {
   const { id } = useParams();
+  const { setProjectTitle } = useContext(TopbarContext);
   const [project, setProject] = useState<Project | null>(null);
   const [runs, setRuns] = useState<CrawlRun[]>([]);
   const [selected, setSelected] = useState<{ run: CrawlRun; pages: CrawledPage[] } | null>(null);
@@ -482,6 +516,7 @@ function ProjectOverview() {
     try {
       const [loadedProject, loadedRuns] = await Promise.all([getProject(id), getCrawlRuns(id)]);
       setProject(loadedProject);
+      setProjectTitle(loadedProject.name);
       setRuns(loadedRuns);
       if (loadedRuns[0]) {
         setSelected(await getCrawlRun(loadedRuns[0].id));
@@ -972,42 +1007,6 @@ function AiSettings() {
   );
 }
 
-function HistoryPage() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    void getProjects().then(setProjects).catch((requestError: unknown) =>
-      setError(requestError instanceof Error ? requestError.message : "Could not load history")
-    );
-  }, []);
-  return (
-    <div className="page">
-      <div className="page-heading"><div><p className="eyebrow">Local workspace</p><h1>History</h1></div></div>
-      {error && <div className="notice error">{error}</div>}
-      {projects.length === 0 ? <div className="panel empty-row">No project history</div> : (
-        <div className="panel history-list">
-          {projects.map((project) => (
-            <Link key={project.id} to={`/projects/${project.id}`}>
-              <span className={`status ${project.status}`}>{project.status}</span>
-              <div><strong>{project.name}</strong><small>{project.targetUrl}</small></div>
-              <time>{new Date(project.updatedAt).toLocaleString()}</time>
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Placeholder({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="page narrow">
-      <div className="page-heading"><div><p className="eyebrow">Workspace</p><h1>{title}</h1></div></div>
-      <div className="panel empty-state"><div><h3>{description}</h3><p>This capability is not yet implemented. No simulated data is shown.</p></div></div>
-    </div>
-  );
-}
-
 export default function App() {
   return (
     <AppLayout>
@@ -1016,9 +1015,8 @@ export default function App() {
         <Route path="/projects" element={<Projects />} />
         <Route path="/projects/new" element={<NewProject />} />
         <Route path="/projects/:id" element={<ProjectOverview />} />
-        <Route path="/activity" element={<Placeholder title="Activity" description="No background jobs have been started." />} />
-        <Route path="/history" element={<HistoryPage />} />
         <Route path="/settings" element={<AiSettings />} />
+        <Route path="/ai" element={<AiSettings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppLayout>

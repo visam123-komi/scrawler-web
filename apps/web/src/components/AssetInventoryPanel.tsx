@@ -24,7 +24,7 @@ export function formatAssetBytes(value: number): string {
   return `${size.toFixed(size < 10 ? 1 : 0)} ${units[unitIndex]}`;
 }
 
-function getSafeDisplayPath(rawUrl: string): string | null {
+export function getSafeDisplayPath(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     return parsed.pathname || "/";
@@ -33,7 +33,7 @@ function getSafeDisplayPath(rawUrl: string): string | null {
   }
 }
 
-function getPreviewKind(asset: CrawlAssetSummary): "image" | "audio" | "video" | null {
+export function getPreviewKind(asset: CrawlAssetSummary): "image" | "audio" | "video" | null {
   if (asset.downloadStatus !== "downloaded") return null;
   const mime = (asset.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (

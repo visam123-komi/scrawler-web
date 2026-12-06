@@ -661,8 +661,7 @@ export class Crawler {
   private async loadRobots(origin: URL): Promise<string[]> {
     try {
       const robotsUrl = new URL("/robots.txt", origin);
-      await assertPublicHttpUrl(robotsUrl.toString());
-      const response = await fetch(robotsUrl, { signal: AbortSignal.timeout(10_000) });
+      const response = await this.fetchPublicResource(robotsUrl, AbortSignal.timeout(10_000));
       if (!response.ok) return [];
       const text = await response.text();
       let applies = false;
@@ -872,17 +871,15 @@ export class Crawler {
   private async loadSitemapUrls(origin: URL): Promise<string[]> {
     try {
       const candidates = [new URL("/sitemap.xml", origin)];
-      const robotsText = await (await fetch(new URL("/robots.txt", origin), {
-        signal: AbortSignal.timeout(10_000)
-      })).text().catch(() => "");
+      const robotsResponse = await this.fetchPublicResource(new URL("/robots.txt", origin), AbortSignal.timeout(10_000));
+      const robotsText = robotsResponse.ok ? await robotsResponse.text() : "";
       for (const line of robotsText.split(/\r?\n/)) {
         const match = /^sitemap:\s*(.+)$/i.exec(line.trim());
         if (match?.[1]) candidates.push(new URL(match[1]));
       }
       const urls = new Set<string>();
       for (const sitemapUrl of candidates) {
-        await assertPublicHttpUrl(sitemapUrl.toString());
-        const response = await fetch(sitemapUrl, { signal: AbortSignal.timeout(10_000) });
+        const response = await this.fetchPublicResource(sitemapUrl, AbortSignal.timeout(10_000));
         if (!response.ok) continue;
         const text = await response.text();
         for (const match of text.matchAll(/<loc>([^<]+)<\/loc>/gi)) {

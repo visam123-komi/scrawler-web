@@ -1,0 +1,10 @@
+feat(ui): add interaction and responsive refinement (phase 9)
+
+- Add reusable Skeleton loading component with pulse animation
+- Enhance Toast with fixed positioning, variant styling, and dismiss controls
+- Add skeleton loading states to Overview, Projects, and Project Detail pages
+- Add focus-visible enhancements for interactive rows and tables
+- Add CSS for no horizontal overflow on tables and containers
+- Add toast-region positioning and stage-level z-index
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>

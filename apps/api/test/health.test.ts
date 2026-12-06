@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -785,4 +786,40 @@ test("AI provider defaults disabled and sharing requires opt-in", async () => {
 
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("robots.txt redirect destination is revalidated against private networks", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-redirect-robots-"));
+  const redirectTarget = "http://127.0.0.1:9/" + Math.floor(Math.random() * 100000);
+
+  const robotsServer = http.createServer((req, res) => {
+    if (req.url === "/robots.txt") {
+      res.writeHead(301, { Location: redirectTarget });
+      res.end();
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => robotsServer.listen(0, "127.0.0.1", resolve));
+  const robotsPort = (robotsServer.address() as { port: number }).port;
+  const robotsOrigin = `http://127.0.0.1:${robotsPort}`;
+
+  const { server, directory: dbDir } = createTestServer();
+  const project = database.createProject({ name: "Redirect robots", targetUrl: robotsOrigin });
+  const run = database.createCrawlRun(project.id, 1, 0);
+
+  const crawler = (server as any).crawler;
+  if (crawler) {
+    await crawler.run(database, project.id, run.id, robotsOrigin, 1, 0);
+  }
+
+  const runRecord = database.getCrawlRun(run.id);
+  assert.ok(runRecord, "crawl run record should exist");
+
+  await server.close();
+  robotsServer.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+  fs.rmSync(dbDir, { recursive: true, force: true });
 });

@@ -68,8 +68,8 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   const [activeReconstructionId, setActiveReconstructionId] = useState<string | null>(null);
   const [reconstructionFiles, setReconstructionFiles] = useState<Record<string, StudioFile[]>>({});
 
-  const [maxPages, setMaxPages] = useState(10);
-  const [maxDepth, setMaxDepth] = useState(1);
+  const [maxPages] = useState(100);
+  const [maxDepth] = useState(5);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [downloadingArchive, setDownloadingArchive] = useState(false);
@@ -152,7 +152,11 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     if (!id) return;
     setError("");
     try {
-      const newRun = await startCrawl(id, maxPages, maxDepth);
+      const newRun = await startCrawl(id, maxPages, maxDepth, {
+        profile: "deep",
+        allowSubdomains: true,
+        playwrightMode: "all"
+      });
       pushToast("Crawl started.", "success");
       await refresh(newRun.id);
       setTab("crawl");
@@ -328,14 +332,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
               </div>
             </div>
             <div className="crawl-controls">
-              <label>
-                <span>Maximum pages</span>
-                <input type="number" min={1} max={25} value={maxPages} onChange={(event) => setMaxPages(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>Maximum depth</span>
-                <input type="number" min={0} max={3} value={maxDepth} onChange={(event) => setMaxDepth(Number(event.target.value))} />
-              </label>
+              <small className="muted-note">Full deep crawl with browser-rendered pages and main-domain assets.</small>
               <button
                 type="button"
                 className="primary-button"
@@ -354,14 +351,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
         <div className="stack-lg">
           <section className="panel form-panel">
             <div className="crawl-controls crawl-controls-inline">
-              <label>
-                <span>Maximum pages</span>
-                <input type="number" min={1} max={25} value={maxPages} onChange={(event) => setMaxPages(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>Maximum depth</span>
-                <input type="number" min={0} max={3} value={maxDepth} onChange={(event) => setMaxDepth(Number(event.target.value))} />
-              </label>
+              <small className="muted-note">Full deep crawl with browser-rendered pages and main-domain assets.</small>
               <button
                 type="button"
                 className="primary-button"

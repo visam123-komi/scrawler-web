@@ -14,13 +14,46 @@ Asset extraction is bounded and cannot guarantee a complete offline mirror of ar
 
 - Node.js 22 or newer
 - npm 10 or newer
+- Python 3.11 or newer with Scrapy Miaw installed
 
 ## Setup
 
 ```powershell
-npm.cmd install
-Copy-Item .env.example .env
-npm.cmd run dev
+Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web
+npm.cmd run start:all
+```
+
+Untuk startup berikutnya tanpa instalasi ulang:
+
+```powershell
+npm.cmd run start:all:fast
+```
+
+Perintah ini otomatis:
+
+- membuat `.env` dari `.env.example` jika belum ada;
+- membuat atau memakai `.venv` pada repository Scrapy;
+- menjalankan `npm install`;
+- menginstal Scrapy Miaw dalam mode editable;
+- mengatur executable Python dan repository Scrapy untuk API;
+- menjalankan API dan frontend;
+- membuka `http://localhost:5173` secara otomatis.
+
+Open `http://localhost:5173`. Create a project, open its Crawl tab, select a
+profile and browser mode, then start the crawl.
+
+## Run integration tests
+
+```powershell
+Set-Location C:\Users\ReppMalefitz\Documents\scrapy-2.20.0
+python -m pytest -q tests/test_scrapy_miaw_protocol.py tests/test_scrapy_miaw_worker.py
+
+Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web\apps\api
+npx.cmd tsx --test --test-name-pattern="worker" test/health.test.ts
+
+Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web
+npm.cmd run typecheck
+npm.cmd run build
 ```
 
 Open `http://localhost:5173`. The API listens on `http://127.0.0.1:8787`.

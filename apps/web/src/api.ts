@@ -1,4 +1,4 @@
-import type { AiProviderStatus, AiTask, AnalysisReport, CrawledPage, CrawlAssetFilters, CrawlAssetListResult, CrawlRun, LocalAuthStatus, Notification, PlatformStatus, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
+import type { AiProviderStatus, AiTask, AnalysisReport, CrawledPage, CrawlAssetFilters, CrawlAssetListResult, CrawlProfile, CrawlRun, LocalAuthStatus, Notification, PlatformStatus, PlaywrightMode, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
 
 export async function getProjects(): Promise<Project[]> {
   const response = await fetch("/api/projects");
@@ -29,11 +29,21 @@ export async function getProject(id: string): Promise<Project> {
   return (await response.json() as { project: Project }).project;
 }
 
-export async function startCrawl(id: string, maxPages: number, maxDepth: number): Promise<CrawlRun> {
+export async function startCrawl(
+  id: string,
+  maxPages: number,
+  maxDepth: number,
+  options: {
+    profile?: CrawlProfile;
+    allowedDomains?: string[];
+    allowSubdomains?: boolean;
+    playwrightMode?: PlaywrightMode;
+  } = {}
+): Promise<CrawlRun> {
   const response = await fetch(`/api/projects/${id}/crawl`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ maxPages, maxDepth })
+    body: JSON.stringify({ maxPages, maxDepth, ...options })
   });
   const data = await response.json() as { run?: CrawlRun; error?: { message: string } };
   if (!response.ok) throw new Error(data.error?.message ?? "Could not start crawl");

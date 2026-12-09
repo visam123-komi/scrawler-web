@@ -359,6 +359,21 @@ export class Database {
     return result;
   }
 
+  updateCrawledPage(
+    id: string,
+    values: Pick<CrawledPage, "screenshotPath" | "domSnapshotPath">
+  ): CrawledPage | undefined {
+    const row = this.db.prepare(
+      "SELECT id, run_id, url, title, status_code, crawl_error, inaccessible_stylesheets, discovery_limits_reached, interaction_discovery_ran, interaction_count, depth, html_bytes, screenshot_path, dom_snapshot_path, stylesheet_urls, script_urls, asset_urls, extracted_css, downloaded_assets, crawled_at FROM crawled_pages WHERE id = ?"
+    ).get(id);
+    if (!row) return undefined;
+    this.db.prepare(
+      "UPDATE crawled_pages SET screenshot_path = ?, dom_snapshot_path = ? WHERE id = ?"
+    ).run(values.screenshotPath, values.domSnapshotPath, id);
+    const existing = this.listCrawledPages(String(row.run_id)).find((page) => page.id === id);
+    return existing ? { ...existing, ...values } : undefined;
+  }
+
   listCrawledPages(runId: string): CrawledPage[] {
     const rows = this.db.prepare(
       "SELECT id, run_id, url, title, status_code, crawl_error, inaccessible_stylesheets, discovery_limits_reached, interaction_discovery_ran, interaction_count, depth, html_bytes, screenshot_path, dom_snapshot_path, stylesheet_urls, script_urls, asset_urls, extracted_css, downloaded_assets, crawled_at FROM crawled_pages WHERE run_id = ? ORDER BY crawled_at, rowid"

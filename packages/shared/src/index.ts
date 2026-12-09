@@ -35,6 +35,58 @@ export interface ApiError {
 
 export type CrawlStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
+export type CrawlProfile =
+  | "standard"
+  | "deep"
+  | "sitemap"
+  | "focused"
+  | "asset-oriented"
+  | "custom";
+
+export type PlaywrightMode = "disabled" | "smart" | "all";
+
+export interface CrawlConfiguration {
+  jobId: string;
+  targetUrl: string;
+  profile: CrawlProfile;
+  maxPages: number;
+  maxDepth: number;
+  maxRequests: number;
+  maxDurationSeconds: number;
+  concurrency: number;
+  downloadDelay: number;
+  timeoutSeconds: number;
+  retryLimit: number;
+  maxResponseBytes: number;
+  maxAssetBytes: number;
+  maxTotalAssetBytes: number;
+  allowedDomains: string[];
+  allowSubdomains: boolean;
+  playwrightMode: PlaywrightMode;
+}
+
+export type WorkerEventType =
+  | "worker.ready"
+  | "crawl.started"
+  | "crawl.progress"
+  | "page.discovered"
+  | "page.extracted"
+  | "asset.discovered"
+  | "asset.downloaded"
+  | "crawl.warning"
+  | "crawl.error"
+  | "crawl.cancelled"
+  | "crawl.completed"
+  | "worker.error";
+
+export interface WorkerEvent {
+  protocolVersion: "1";
+  jobId: string;
+  eventType: WorkerEventType;
+  timestamp: string;
+  payload: Record<string, unknown>;
+}
+
 export interface CrawlRun {
   id: string;
   projectId: string;

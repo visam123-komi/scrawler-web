@@ -18,6 +18,236 @@ import {
 } from "../src/crawler.js";
 import { createAssetByteLimitTransform, extractImageDimensions, identifyAsset, normalizeAssetUrl, sha256File } from "../src/asset-intelligence.js";
 import { createHash } from "node:crypto";
+import { parseWorkerEventLine } from "../src/worker-protocol.js";
+import { WorkerManager } from "../src/worker-manager.js";
+
+test("worker protocol parses a valid JSON Lines event", () => {
+  const event = parseWorkerEventLine(JSON.stringify({
+    protocol_version: "1",
+    job_id: "job-1",
+    event_type: "crawl.started",
+    timestamp: "2026-12-08T00:00:00Z",
+    payload: { profile: "standard" }
+  }));
+
+  assert.equal(event.protocolVersion, "1");
+  assert.equal(event.jobId, "job-1");
+  assert.equal(event.eventType, "crawl.started");
+  assert.deepEqual(event.payload, { profile: "standard" });
+});
+
+test("worker protocol rejects malformed event lines", () => {
+  assert.throws(
+    () => parseWorkerEventLine("{not-json"),
+    /MALFORMED_WORKER_EVENT/
+  );
+  assert.throws(
+    () => parseWorkerEventLine(JSON.stringify({
+      protocol_version: "2",
+      job_id: "job-1",
+      event_type: "crawl.started",
+      timestamp: "2026-12-08T00:00:00Z",
+      payload: {}
+    })),
+    /UNSUPPORTED_WORKER_PROTOCOL/
+  );
+});
+
+test("worker manager marks an executable crash as failed", async () => {
+  const { database, directory } = createTestServer();
+  const project = database.createProject({
+    name: "Missing worker",
+    targetUrl: "https://example.com/"
+  });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const manager = new WorkerManager(
+    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
+    "python-that-does-not-exist"
+  );
+  manager.start(database, project.id, run, {
+    jobId: run.id,
+    targetUrl: project.targetUrl,
+    profile: "standard",
+    maxPages: 1,
+    maxDepth: 0,
+    maxRequests: 10,
+    maxDurationSeconds: 60,
+    concurrency: 1,
+    downloadDelay: 0,
+    timeoutSeconds: 10,
+    retryLimit: 0,
+    maxResponseBytes: 1024 * 1024,
+    maxAssetBytes: 1024 * 1024,
+    maxTotalAssetBytes: 10 * 1024 * 1024,
+    allowedDomains: ["example.com"],
+    allowSubdomains: true,
+    playwrightMode: "disabled"
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(database.getCrawlRun(run.id)?.status, "failed");
+  assert.match(database.getCrawlRun(run.id)?.error ?? "", /WORKER_START_FAILED|ENOENT|WORKER_EXITED/);
+  database.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("worker manager marks invalid Python worker configuration as failed", async () => {
+  const { database, directory } = createTestServer();
+  const project = database.createProject({
+    name: "Invalid worker",
+    targetUrl: "https://example.com/"
+  });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const manager = new WorkerManager(
+    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
+    "python"
+  );
+  manager.start(database, project.id, run, {
+    jobId: run.id,
+    targetUrl: "https://example.com/",
+    profile: "standard",
+    maxPages: 0,
+    maxDepth: 0,
+    maxRequests: 1,
+    maxDurationSeconds: 60,
+    concurrency: 1,
+    downloadDelay: 0,
+    timeoutSeconds: 30,
+    retryLimit: 0,
+    maxResponseBytes: 1024,
+    maxAssetBytes: 1024,
+    maxTotalAssetBytes: 4096,
+    allowedDomains: ["example.com"],
+    allowSubdomains: true,
+    playwrightMode: "disabled"
+  });
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const current = database.getCrawlRun(run.id);
+    if (current?.status === "failed" || current?.status === "completed" || current?.status === "cancelled") break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const updated = database.getCrawlRun(run.id);
+  assert.equal(updated?.status, "failed");
+  assert.match(updated?.error ?? "", /max_pages|INVALID_CONFIGURATION|WORKER_EXITED/);
+  database.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("worker manager crawls a controlled local fixture and persists a page", async () => {
+  const { database, directory } = createTestServer();
+  const fixture = http.createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end(`
+      <!doctype html>
+      <html lang="en">
+        <head>
+          <title>Local fixture</title>
+          <meta name="description" content="Controlled test page">
+        </head>
+        <body><main><h1>Fixture heading</h1><p>Fixture content</p></main></body>
+      </html>
+    `);
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+  const address = fixture.address();
+  assert.equal(typeof address === "object" && address !== null, true);
+  if (typeof address !== "object" || address === null) throw new Error("Fixture address unavailable");
+
+  const project = database.createProject({
+    name: "Local fixture crawl",
+    targetUrl: `http://127.0.0.1:${address.port}/`
+  });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const manager = new WorkerManager(
+    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
+    "python"
+  );
+  manager.start(database, project.id, run, {
+    jobId: run.id,
+    targetUrl: project.targetUrl,
+    profile: "standard",
+    maxPages: 1,
+    maxDepth: 0,
+    maxRequests: 10,
+    maxDurationSeconds: 60,
+    concurrency: 1,
+    downloadDelay: 0,
+    timeoutSeconds: 10,
+    retryLimit: 0,
+    maxResponseBytes: 1024 * 1024,
+    maxAssetBytes: 1024 * 1024,
+    maxTotalAssetBytes: 10 * 1024 * 1024,
+    allowedDomains: ["127.0.0.1"],
+    allowSubdomains: false,
+    playwrightMode: "disabled",
+    allowPrivateTestTargets: true
+  });
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const current = database.getCrawlRun(run.id);
+    if (current?.status === "completed" || current?.status === "failed") break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+
+  const completed = database.getCrawlRun(run.id);
+  const pages = database.listCrawledPages(run.id);
+  assert.equal(completed?.status, "completed");
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0]?.title, "Local fixture");
+  assert.equal(pages[0]?.url, project.targetUrl);
+  await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
+  database.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("worker manager cancellation marks an active crawl cancelled", async () => {
+  const { database, directory } = createTestServer();
+  const fixture = http.createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end("<html><body><h1>Slow fixture</h1></body></html>");
+    }, 3000);
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+  const address = fixture.address();
+  if (typeof address !== "object" || address === null) throw new Error("Fixture address unavailable");
+
+  const project = database.createProject({
+    name: "Cancelled fixture crawl",
+    targetUrl: `http://127.0.0.1:${address.port}/`
+  });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const manager = new WorkerManager(
+    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
+    "python"
+  );
+  manager.start(database, project.id, run, {
+    jobId: run.id,
+    targetUrl: project.targetUrl,
+    profile: "standard",
+    maxPages: 1,
+    maxDepth: 0,
+    maxRequests: 10,
+    maxDurationSeconds: 60,
+    concurrency: 1,
+    downloadDelay: 0,
+    timeoutSeconds: 10,
+    retryLimit: 0,
+    maxResponseBytes: 1024 * 1024,
+    maxAssetBytes: 1024 * 1024,
+    maxTotalAssetBytes: 10 * 1024 * 1024,
+    allowedDomains: ["127.0.0.1"],
+    allowSubdomains: false,
+    playwrightMode: "disabled",
+    allowPrivateTestTargets: true
+  });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(manager.cancel(run.id, database), true);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(database.getCrawlRun(run.id)?.status, "cancelled");
+  await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
+  database.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
 
 function createTestServer() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-"));

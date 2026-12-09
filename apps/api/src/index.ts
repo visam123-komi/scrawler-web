@@ -11,7 +11,8 @@ import type {
   CrawlAssetSortField,
   SortDirection
 } from "@extractor/shared";
-import { Crawler } from "./crawler.js";
+import type { CrawlProfile, PlaywrightMode } from "@extractor/shared";
+import { WorkerManager } from "./worker-manager.js";
 import { assertPublicHttpUrl } from "./url-safety.js";
 import { analyzeCrawl } from "./intelligence.js";
 import { createReconstructionRun, reconstructProject } from "./reconstruction.js";
@@ -228,7 +229,7 @@ export function buildServer(database = new Database(config.databasePath), artifa
   });
 
   app.register(cors, { origin: config.corsOrigin });
-  const crawler = new Crawler();
+  const workerManager = new WorkerManager();
 
   app.get("/api/health", async () => ({
     status: "ok",
@@ -271,7 +272,17 @@ export function buildServer(database = new Database(config.databasePath), artifa
     return reply.code(204).send();
   });
 
-  app.post<{ Params: { id: string }; Body: { maxPages?: number; maxDepth?: number } }>(
+  app.post<{
+    Params: { id: string };
+    Body: {
+      maxPages?: number;
+      maxDepth?: number;
+      profile?: CrawlProfile;
+      allowedDomains?: string[];
+      allowSubdomains?: boolean;
+      playwrightMode?: PlaywrightMode;
+    };
+  }>(
     "/api/projects/:id/crawl",
     async (request, reply) => {
       const project = database.getProject(request.params.id);
@@ -284,10 +295,64 @@ export function buildServer(database = new Database(config.databasePath), artifa
         const code = error instanceof Error ? error.message : "UNSAFE_URL";
         return reply.code(400).send({ error: { code, message: "Target is not an authorized public HTTP destination" } });
       }
-      const maxPages = Math.min(Math.max(Number(request.body?.maxPages ?? 10), 1), 25);
-      const maxDepth = Math.min(Math.max(Number(request.body?.maxDepth ?? 1), 0), 3);
+      const maxPages = Math.min(Math.max(Number(request.body?.maxPages ?? 100), 1), 100);
+      const maxDepth = Math.min(Math.max(Number(request.body?.maxDepth ?? 5), 0), 5);
+      const profiles: CrawlProfile[] = [
+        "standard",
+        "deep",
+        "sitemap",
+        "focused",
+        "asset-oriented",
+        "custom"
+      ];
+      const profile = request.body?.profile ?? "deep";
+      if (!profiles.includes(profile)) {
+        return reply.code(400).send({
+          error: { code: "INVALID_CRAWL_PROFILE", message: "Unknown crawl profile" }
+        });
+      }
+      const playwrightMode = request.body?.playwrightMode ?? "all";
+      if (!["disabled", "smart", "all"].includes(playwrightMode)) {
+        return reply.code(400).send({
+          error: { code: "INVALID_PLAYWRIGHT_MODE", message: "Unknown Playwright mode" }
+        });
+      }
+      const target = new URL(project.targetUrl);
+      const requestedDomains = request.body?.allowedDomains ?? [target.hostname];
+      if (
+        !Array.isArray(requestedDomains)
+        || requestedDomains.length > 32
+        || requestedDomains.some((domain) =>
+          typeof domain !== "string"
+          || !domain.trim()
+          || domain.includes("://")
+          || domain.includes("/")
+        )
+      ) {
+        return reply.code(400).send({
+          error: { code: "INVALID_ALLOWED_DOMAINS", message: "Allowed domains must be hostnames" }
+        });
+      }
       const run = database.createCrawlRun(project.id, maxPages, maxDepth);
-      void crawler.run(database, project.id, run.id, project.targetUrl, maxPages, maxDepth);
+      workerManager.start(database, project.id, run, {
+        jobId: run.id,
+        targetUrl: project.targetUrl,
+        profile,
+        maxPages,
+        maxDepth,
+        maxRequests: Math.max(maxPages * 10, 100),
+        maxDurationSeconds: 900,
+        concurrency: 2,
+        downloadDelay: 0,
+        timeoutSeconds: 30,
+        retryLimit: 2,
+        maxResponseBytes: 10 * 1024 * 1024,
+        maxAssetBytes: 100 * 1024 * 1024,
+        maxTotalAssetBytes: 1024 * 1024 * 1024,
+        allowedDomains: requestedDomains.map((domain) => domain.toLowerCase().replace(/\.$/, "")),
+        allowSubdomains: request.body?.allowSubdomains !== false,
+        playwrightMode
+      });
       return reply.code(202).send({ run });
     }
   );
@@ -452,8 +517,9 @@ export function buildServer(database = new Database(config.databasePath), artifa
     if (run.status !== "pending" && run.status !== "running") {
       return reply.code(409).send({ error: { code: "RUN_NOT_ACTIVE", message: "Crawl run is not active" } });
     }
-    crawler.cancel(run.id);
-    database.updateCrawlRun(run.id, { status: "cancelled", completedAt: new Date().toISOString() });
+    if (!workerManager.cancel(run.id, database)) {
+      database.updateCrawlRun(run.id, { status: "cancelled", completedAt: new Date().toISOString() });
+    }
     return { run: database.getCrawlRun(run.id) };
   });
 

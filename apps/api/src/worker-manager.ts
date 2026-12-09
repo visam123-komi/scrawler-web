@@ -60,6 +60,16 @@ function integerValue(value: unknown, fallback = 0): number {
     : fallback;
 }
 
+export function resolveScrapyRepositoryRoot(
+  configuredPath: string | undefined = process.env.SCRAPY_MIAW_REPOSITORY,
+  cwd = process.cwd()
+): string {
+  const workspaceRoot = /[\\/]apps[\\/]api$/.test(cwd) ? path.resolve(cwd, "../..") : cwd;
+  return configuredPath
+    ? path.resolve(workspaceRoot, configuredPath)
+    : path.resolve(workspaceRoot, "..", "scrapy-2.20.0");
+}
+
 function snakeConfiguration(input: WorkerConfiguration): Record<string, unknown> {
   return {
     job_id: input.jobId,
@@ -89,9 +99,7 @@ export class WorkerManager {
   private browser: Browser | null = null;
 
   constructor(
-    private readonly repositoryRoot = process.env.SCRAPY_MIAW_REPOSITORY
-      ? path.resolve(process.env.SCRAPY_MIAW_REPOSITORY)
-      : path.resolve(process.cwd(), "..", "scrapy-2.20.0"),
+    private readonly repositoryRoot = resolveScrapyRepositoryRoot(),
     private readonly pythonExecutable = process.env.SCRAPY_MIAW_PYTHON ?? "python"
   ) {}
 

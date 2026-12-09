@@ -19,7 +19,20 @@ import {
 import { createAssetByteLimitTransform, extractImageDimensions, identifyAsset, normalizeAssetUrl, sha256File } from "../src/asset-intelligence.js";
 import { createHash } from "node:crypto";
 import { parseWorkerEventLine } from "../src/worker-protocol.js";
-import { WorkerManager } from "../src/worker-manager.js";
+import { resolveScrapyRepositoryRoot, WorkerManager } from "../src/worker-manager.js";
+
+test("worker repository resolves relative to the workspace from root or API cwd", () => {
+  const workspaceRoot = path.resolve("scrawler-workspace");
+  const apiWorkingDirectory = path.join(workspaceRoot, "apps", "api");
+  const scrapyRepository = path.resolve(workspaceRoot, "..", "scrapy-2.20.0");
+
+  assert.equal(resolveScrapyRepositoryRoot(undefined, workspaceRoot), scrapyRepository);
+  assert.equal(resolveScrapyRepositoryRoot(undefined, apiWorkingDirectory), scrapyRepository);
+  assert.equal(
+    resolveScrapyRepositoryRoot(path.join("..", "scrapy-2.20.0"), apiWorkingDirectory),
+    scrapyRepository
+  );
+});
 
 test("worker protocol parses a valid JSON Lines event", () => {
   const event = parseWorkerEventLine(JSON.stringify({

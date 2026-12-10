@@ -619,27 +619,33 @@ export class Crawler {
             const rules: Array<{ cssText: string; stylesheetUrl: string | null }> = [];
             const inaccessible: string[] = [];
             const visited = new WeakSet<CSSStyleSheet>();
-            const collect = (sheet: CSSStyleSheet, parentUrl: string) => {
-              if (visited.has(sheet)) return;
-              visited.add(sheet);
-              const stylesheetUrl = sheet.href || parentUrl || document.baseURI;
+            const stack: Array<{ sheet: CSSStyleSheet; parentUrl: string }> =
+              Array.from(document.styleSheets).map((sheet) => ({ sheet, parentUrl: document.baseURI }));
+            while (stack.length > 0) {
+              const entry = stack.pop();
+              if (!entry || visited.has(entry.sheet)) continue;
+              visited.add(entry.sheet);
+              const sheet = entry.sheet;
+              const stylesheetUrl = sheet.href || entry.parentUrl || document.baseURI;
               let cssRules: CSSRuleList;
               try {
                 cssRules = sheet.cssRules;
               } catch {
                 inaccessible.push(stylesheetUrl);
-                return;
+                continue;
               }
               for (const rule of Array.from(cssRules)) {
                 rules.push({ cssText: rule.cssText, stylesheetUrl: sheet.href });
                 if (rule.type === CSSRule.IMPORT_RULE) {
                   const importedSheet = (rule as CSSImportRule).styleSheet;
-                  if (importedSheet) collect(importedSheet, (rule as CSSImportRule).href);
+                  if (importedSheet) {
+                    stack.push({
+                      sheet: importedSheet,
+                      parentUrl: (rule as CSSImportRule).href
+                    });
+                  }
                 }
               }
-            };
-            for (const sheet of Array.from(document.styleSheets)) {
-              collect(sheet, document.baseURI);
             }
             return { rules, inaccessible };
           });

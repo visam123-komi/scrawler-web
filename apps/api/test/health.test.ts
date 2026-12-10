@@ -1017,6 +1017,12 @@ test("resource discovery merges methods and browser observations and limits inte
   }), false);
 });
 
+test("CSSOM browser evaluation does not inject named helper functions", () => {
+  const crawlerSource = fs.readFileSync(path.resolve(process.cwd(), "src/crawler.ts"), "utf8");
+  assert.equal(crawlerSource.includes("const collect = (sheet:"), false);
+  assert.equal(crawlerSource.includes("__name("), false);
+});
+
 test("CSSOM references resolve against declaring stylesheets and retain nested import provenance", () => {
   const documentBase = "https://www.siman.li/";
   const rules = [

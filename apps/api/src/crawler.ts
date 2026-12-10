@@ -11,6 +11,7 @@ import type { CrawlAsset } from "@extractor/shared";
 import type { Database } from "./database.js";
 import { config } from "./config.js";
 import { assertPublicHttpUrl } from "./url-safety.js";
+import { fetchPublicHttpWithRedirects, fetchPublicHttpWithRetries } from "./public-http.js";
 import { crawlAssetPath, crawlPageKey, crawlSourcePath } from "./crawl-archive.js";
 import { createAssetByteLimitTransform, extractImageDimensions, identifyAsset, isSupportedAsset, normalizeAssetUrl } from "./asset-intelligence.js";
 
@@ -43,12 +44,103 @@ export interface ResourceDiscovery {
   url: string;
   discoveryMethods: string[];
   browserMetadata?: Partial<BrowserResourceMetadata>;
+  sourceStylesheets: string[];
+  originalReferences: string[];
+}
+
+export interface CssomRuleSource {
+  cssText: string;
+  stylesheetUrl: string | null;
+}
+
+export interface CssResourceReference {
+  url: string;
+  originalReference: string;
+}
+
+export function isCloudflareRumTelemetryUrl(input: string): boolean {
+  try {
+    return new URL(input).pathname === "/cdn-cgi/rum";
+  } catch {
+    return false;
+  }
+}
+
+export function extractCssResourceReferences(body: string, baseUrl: string): CssResourceReference[] {
+  const references = new Map<string, Set<string>>();
+  const add = (input: string) => {
+    const originalReference = input.trim();
+    const url = normalizeAssetUrl(originalReference, baseUrl);
+    if (!url) return;
+    const current = references.get(url) ?? new Set<string>();
+    current.add(originalReference);
+    references.set(url, current);
+  };
+
+  for (const match of body.matchAll(/url\(\s*(?:(["'])(.*?)\1|([^)]*?))\s*\)/gi)) {
+    add(match[2] ?? match[3] ?? "");
+  }
+  for (const match of body.matchAll(/@import\s+(?:url\(\s*)?(["'])(.*?)\1/gi)) add(match[2] ?? "");
+  for (const match of body.matchAll(ASSET_REFERENCE_PATTERN)) add(match[2] ?? "");
+
+  return [...references].flatMap(([url, originalReferences]) =>
+    [...originalReferences].map((originalReference) => ({ url, originalReference }))
+  );
+}
+
+export function extractCssomResourceReferences(
+  rules: CssomRuleSource[],
+  documentBaseUrl: string
+): Array<{ url: string; sourceStylesheets: string[]; originalReferences: string[] }> {
+  const references = new Map<string, { sourceStylesheets: Set<string>; originalReferences: Set<string> }>();
+  for (const rule of rules) {
+    const sourceStylesheet = normalizeAssetUrl(rule.stylesheetUrl ?? documentBaseUrl);
+    const baseUrl = sourceStylesheet ?? documentBaseUrl;
+    for (const reference of extractCssResourceReferences(rule.cssText, baseUrl)) {
+      const current = references.get(reference.url) ?? {
+        sourceStylesheets: new Set<string>(),
+        originalReferences: new Set<string>()
+      };
+      if (rule.stylesheetUrl) current.sourceStylesheets.add(sourceStylesheet ?? rule.stylesheetUrl);
+      current.originalReferences.add(reference.originalReference);
+      references.set(reference.url, current);
+    }
+  }
+  return [...references].map(([url, sources]) => ({
+    url,
+    sourceStylesheets: [...sources.sourceStylesheets],
+    originalReferences: [...sources.originalReferences]
+  }));
+}
+
+async function readResponseBodyWithinLimit(response: Response, maxBytes: number): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel();
+      throw new Error("BROWSER_RESPONSE_SIZE_LIMIT_EXCEEDED");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 }
 
 initializeModuleLexer();
 
 export function mergeResourceDiscoveries(
-  discoveries: Array<{ url: string; discoveryMethod: string; browserMetadata?: Partial<BrowserResourceMetadata> }>,
+  discoveries: Array<{
+    url: string;
+    discoveryMethod: string;
+    browserMetadata?: Partial<BrowserResourceMetadata>;
+    sourceStylesheets?: string[];
+    originalReferences?: string[];
+  }>,
   baseUrl: string
 ): ResourceDiscovery[] {
   const merged = new Map<string, ResourceDiscovery>();
@@ -58,6 +150,8 @@ export function mergeResourceDiscoveries(
     const current = merged.get(url);
     if (current) {
       current.discoveryMethods = [...new Set([...current.discoveryMethods, discovery.discoveryMethod])];
+      current.sourceStylesheets = [...new Set([...current.sourceStylesheets, ...(discovery.sourceStylesheets ?? [])])];
+      current.originalReferences = [...new Set([...current.originalReferences, ...(discovery.originalReferences ?? [])])];
       if (discovery.browserMetadata) {
         current.browserMetadata = { ...current.browserMetadata, ...Object.fromEntries(
           Object.entries(discovery.browserMetadata).filter(([, value]) => value != null)
@@ -67,7 +161,9 @@ export function mergeResourceDiscoveries(
       merged.set(url, {
         url,
         discoveryMethods: [discovery.discoveryMethod],
-        browserMetadata: discovery.browserMetadata
+        browserMetadata: discovery.browserMetadata,
+        sourceStylesheets: discovery.sourceStylesheets ?? [],
+        originalReferences: discovery.originalReferences ?? []
       });
     }
   }
@@ -189,11 +285,7 @@ export function extractResourceReferences(body: string, contentType: string, bas
   };
 
   if (type === "text/css" || /\.css(?:$|[?#])/i.test(baseUrl)) {
-    for (const match of body.matchAll(/url\(\s*(?:(["'])(.*?)\1|([^)]*?))\s*\)/gi)) {
-      add(match[2] ?? match[3] ?? "");
-    }
-    for (const match of body.matchAll(/@import\s+(?:url\(\s*)?(["'])(.*?)\1/gi)) add(match[2]);
-    for (const match of body.matchAll(ASSET_REFERENCE_PATTERN)) add(match[2]);
+    for (const reference of extractCssResourceReferences(body, baseUrl)) references.add(reference.url);
   }
 
   if (JAVASCRIPT_TYPES.has(type) || /\.(?:m?js)(?:$|[?#])/i.test(baseUrl)) {
@@ -287,16 +379,45 @@ export class Crawler {
         javaScriptEnabled: true
       });
       await context.route("**/*", async (route) => {
-        const requestUrl = route.request().url();
+        const request = route.request();
+        const requestUrl = request.url();
         try {
-          await assertPublicHttpUrl(requestUrl);
-          if (route.request().isNavigationRequest() &&
-            route.request().frame().parentFrame() === null &&
+          if (isCloudflareRumTelemetryUrl(requestUrl)) {
+            await route.abort("blockedbyclient");
+            return;
+          }
+          let redirectCount = 0;
+          let previousRequest = request.redirectedFrom();
+          while (previousRequest) {
+            redirectCount++;
+            previousRequest = previousRequest.redirectedFrom();
+          }
+          if (redirectCount > 5) {
+            await route.abort("blockedbyclient");
+            return;
+          }
+          if (request.isNavigationRequest() &&
+            request.frame().parentFrame() === null &&
             new URL(requestUrl).origin !== origin) {
             await route.abort("blockedbyclient");
             return;
           }
-          await route.continue();
+          const response = await fetchPublicHttpWithRetries(requestUrl, {
+            method: request.method(),
+            headers: await request.allHeaders(),
+            body: request.postDataBuffer() ?? undefined,
+            signal: AbortSignal.timeout(config.crawlerResourceTimeoutMs)
+          }, config.crawlerAssetRetries);
+          const hasBody = request.method() !== "HEAD" && ![204, 205, 304].includes(response.status);
+          const body = hasBody
+            ? await readResponseBodyWithinLimit(response, config.crawlerMaxAssetBytes)
+            : undefined;
+          if (!hasBody) await response.body?.cancel();
+          await route.fulfill({
+            status: response.status,
+            headers: Object.fromEntries(response.headers.entries()),
+            ...(body === undefined ? {} : { body })
+          });
         } catch {
           await route.abort("blockedbyclient");
         }
@@ -495,16 +616,32 @@ export class Crawler {
             ]
           }));
           const cssom = await page.evaluate(() => {
-            const values: string[] = [];
+            const rules: Array<{ cssText: string; stylesheetUrl: string | null }> = [];
             const inaccessible: string[] = [];
-            for (const sheet of Array.from(document.styleSheets)) {
+            const visited = new WeakSet<CSSStyleSheet>();
+            const collect = (sheet: CSSStyleSheet, parentUrl: string) => {
+              if (visited.has(sheet)) return;
+              visited.add(sheet);
+              const stylesheetUrl = sheet.href || parentUrl || document.baseURI;
+              let cssRules: CSSRuleList;
               try {
-                for (const rule of Array.from(sheet.cssRules)) values.push(rule.cssText);
+                cssRules = sheet.cssRules;
               } catch {
-                if (sheet.href) inaccessible.push(sheet.href);
+                inaccessible.push(stylesheetUrl);
+                return;
               }
+              for (const rule of Array.from(cssRules)) {
+                rules.push({ cssText: rule.cssText, stylesheetUrl: sheet.href });
+                if (rule.type === CSSRule.IMPORT_RULE) {
+                  const importedSheet = (rule as CSSImportRule).styleSheet;
+                  if (importedSheet) collect(importedSheet, (rule as CSSImportRule).href);
+                }
+              }
+            };
+            for (const sheet of Array.from(document.styleSheets)) {
+              collect(sheet, document.baseURI);
             }
-            return { values, inaccessible };
+            return { rules, inaccessible };
           });
           const allDiscoveries = mergeResourceDiscoveries([
             ...extractHtmlResourceReferences(sourceHtml, response?.url() || pageUrl)
@@ -519,13 +656,20 @@ export class Crawler {
             ...resourceUrls.downloads.map((url) => ({ url, discoveryMethod: "rendered-download-link" })),
             ...resourceUrls.backgrounds.map((url) => ({ url, discoveryMethod: "computed-style" })),
             ...resourceUrls.inlineCss.flatMap((css) =>
-              extractResourceReferences(css, "text/css", resourceUrls.baseUrl)
-                .map((url) => ({ url, discoveryMethod: "inline-css" }))
+              extractCssResourceReferences(css, resourceUrls.baseUrl)
+                .map(({ url, originalReference }) => ({
+                  url,
+                  discoveryMethod: "inline-css",
+                  originalReferences: [originalReference]
+                }))
             ),
-            ...cssom.values.flatMap((css) =>
-              extractResourceReferences(css, "text/css", resourceUrls.baseUrl)
-                .map((url) => ({ url, discoveryMethod: "cssom" }))
-            ),
+            ...extractCssomResourceReferences(cssom.rules, resourceUrls.baseUrl)
+              .map(({ url, sourceStylesheets, originalReferences }) => ({
+                url,
+                discoveryMethod: "cssom",
+                sourceStylesheets,
+                originalReferences
+              })),
             ...resourceUrls.resources.map(({ url, initiatorType }) => ({
               url,
               discoveryMethod: "performance-timing",
@@ -579,7 +723,7 @@ export class Crawler {
             stylesheetUrls: resourceUrls.stylesheets,
             scriptUrls: resourceUrls.scripts,
             assetUrls: downloaded.assetUrls,
-            extractedCss: [...resourceUrls.inlineCss, ...cssom.values],
+            extractedCss: [...resourceUrls.inlineCss, ...cssom.rules.map((rule) => rule.cssText)],
             downloadedAssets: downloaded.count,
             crawledAt: new Date().toISOString()
           });
@@ -852,20 +996,9 @@ export class Crawler {
   }
 
   private async fetchPublicResource(input: URL, signal: AbortSignal): Promise<Response> {
-    let target = input;
-    for (let redirects = 0; redirects <= 5; redirects++) {
-      await assertPublicHttpUrl(target.toString());
-      const response = await fetch(target, {
-        redirect: "manual",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(config.crawlerResourceTimeoutMs)])
-      });
-      if (response.status < 300 || response.status >= 400) return response;
-      const location = response.headers.get("location");
-      if (!location) return response;
-      await response.body?.cancel();
-      target = new URL(location, target);
-    }
-    throw new Error("TOO_MANY_RESOURCE_REDIRECTS");
+    return fetchPublicHttpWithRedirects(input, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(config.crawlerResourceTimeoutMs)])
+    });
   }
 
   private async loadSitemapUrls(origin: URL): Promise<string[]> {
@@ -925,7 +1058,9 @@ export class Crawler {
         filename: initialMetadata.filename,
         extension: initialMetadata.extension,
         sourcePage,
-        discoveryMethod: discovery.discoveryMethods[0] ?? "unknown"
+        discoveryMethod: discovery.discoveryMethods[0] ?? "unknown",
+        sourceStylesheets: discovery.sourceStylesheets,
+        originalReferences: discovery.originalReferences
       });
       asset = database.updateCrawlAsset(asset.id, {
         discoveryMethods: [...new Set([...asset.discoveryMethods, ...discovery.discoveryMethods])],
@@ -933,6 +1068,16 @@ export class Crawler {
       }) ?? asset;
       if (seen.has(normalizedUrl)) continue;
       seen.add(normalizedUrl);
+      if (isCloudflareRumTelemetryUrl(normalizedUrl)) {
+        database.updateCrawlAsset(asset.id, {
+          finalUrl: null,
+          mimeType: null,
+          httpStatus: null,
+          downloadStatus: "skipped",
+          errorMessage: "NON_ASSET_TELEMETRY"
+        });
+        continue;
+      }
       const filePath = crawlAssetPath(config.artifactsPath, runId, pageKey, normalizedUrl);
       if (asset.downloadStatus === "downloaded" && asset.storagePath) {
         const existingPath = path.resolve(config.artifactsPath, ...asset.storagePath.split("/"));
@@ -1085,10 +1230,19 @@ export class Crawler {
             const nestedMethod = metadata.category === "stylesheet"
               ? "css-reference"
               : metadata.category === "script" ? "javascript-reference" : "embedded-resource-reference";
-            const references = extractResourceReferences(fs.readFileSync(filePath, "utf8"), metadata.mimeType ?? "", finalUrl);
+            const text = fs.readFileSync(filePath, "utf8");
+            const references = metadata.category === "stylesheet"
+              ? extractCssResourceReferences(text, finalUrl)
+              : extractResourceReferences(text, metadata.mimeType ?? "", finalUrl)
+                .map((url) => ({ url, originalReference: url }));
             const availableSlots = Math.max(0, config.crawlerMaxAssetsPerPage - seen.size - queue.length);
             for (const reference of references.slice(0, availableSlots)) {
-              queue.push({ url: reference, discoveryMethods: [nestedMethod] });
+              queue.push({
+                url: reference.url,
+                discoveryMethods: [nestedMethod],
+                sourceStylesheets: metadata.category === "stylesheet" ? [finalUrl] : [],
+                originalReferences: [reference.originalReference]
+              });
             }
             if (references.length > availableSlots) limitReached = true;
           }

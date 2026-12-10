@@ -99,7 +99,7 @@ type ArchivedAsset = Pick<CrawlAsset,
   "id" | "url" | "canonicalUrl" | "finalUrl" | "filename" | "extension" | "category" | "mimeType" |
   "httpStatus" | "contentEncoding" | "requestMethod" | "resourceType" | "initiatorType" |
   "browserStatus" | "browserMimeType" | "browserContentLength" | "sizeBytes" | "width" | "height" |
-  "sourcePages" | "discoveryMethods" | "referenceCount" | "discoveredAt" | "lastAttemptedAt" |
+  "sourcePages" | "sourceStylesheets" | "originalReferences" | "discoveryMethods" | "referenceCount" | "discoveredAt" | "lastAttemptedAt" |
   "retryCount" | "downloadStatus" | "sha256" | "duplicateOfId" | "errorMessage"
 > & { path: string | null; available: boolean };
 
@@ -424,6 +424,8 @@ export async function createCrawlArchive(
       width: asset.width,
       height: asset.height,
       sourcePages: asset.sourcePages,
+      sourceStylesheets: asset.sourceStylesheets,
+      originalReferences: asset.originalReferences,
       discoveryMethods: asset.discoveryMethods,
       referenceCount: asset.referenceCount,
       discoveredAt: asset.discoveredAt,

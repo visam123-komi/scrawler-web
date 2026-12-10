@@ -5,7 +5,7 @@ import { Skeleton } from "./Skeleton";
 describe("Skeleton", () => {
   it("renders a skeleton div when loading", () => {
     const html = renderToString(<Skeleton loading />);
-    expect(html).toContain("class=\"skeleton\"");
+    expect(html).toMatch(/class="skeleton(?:\s[^"]*)?"/);
     expect(html).toContain("aria-busy=\"true\"");
     expect(html).toContain("aria-hidden=\"true\"");
   });

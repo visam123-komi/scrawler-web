@@ -11,256 +11,18 @@ import { buildServer } from "../src/index.js";
 import { Database } from "../src/database.js";
 import { createCrawlArchive, crawlAssetPath, crawlPageKey, crawlSourcePath } from "../src/crawl-archive.js";
 import {
+  extractCssResourceReferences,
+  extractCssomResourceReferences,
   extractHtmlResourceReferences,
   extractResourceReferences,
+  isCloudflareRumTelemetryUrl,
   isSafeInteractionCandidate,
   mergeResourceDiscoveries
 } from "../src/crawler.js";
 import { createAssetByteLimitTransform, extractImageDimensions, identifyAsset, normalizeAssetUrl, sha256File } from "../src/asset-intelligence.js";
+import { fetchPublicHttp, fetchPublicHttpWithRedirects, fetchPublicHttpWithRetries, requestPinnedPublicHttp } from "../src/public-http.js";
+import { isPrivateIp, resolvePublicHttpUrl } from "../src/url-safety.js";
 import { createHash } from "node:crypto";
-import { parseWorkerEventLine } from "../src/worker-protocol.js";
-import { resolveScrapyRepositoryRoot, WorkerManager } from "../src/worker-manager.js";
-
-test("worker repository resolves relative to the workspace from root or API cwd", () => {
-  const workspaceRoot = path.resolve("scrawler-workspace");
-  const apiWorkingDirectory = path.join(workspaceRoot, "apps", "api");
-  const scrapyRepository = path.resolve(workspaceRoot, "..", "scrapy-2.20.0");
-
-  assert.equal(resolveScrapyRepositoryRoot(undefined, workspaceRoot), scrapyRepository);
-  assert.equal(resolveScrapyRepositoryRoot(undefined, apiWorkingDirectory), scrapyRepository);
-  assert.equal(
-    resolveScrapyRepositoryRoot(path.join("..", "scrapy-2.20.0"), apiWorkingDirectory),
-    scrapyRepository
-  );
-});
-
-test("worker protocol parses a valid JSON Lines event", () => {
-  const event = parseWorkerEventLine(JSON.stringify({
-    protocol_version: "1",
-    job_id: "job-1",
-    event_type: "crawl.started",
-    timestamp: "2026-12-08T00:00:00Z",
-    payload: { profile: "standard" }
-  }));
-
-  assert.equal(event.protocolVersion, "1");
-  assert.equal(event.jobId, "job-1");
-  assert.equal(event.eventType, "crawl.started");
-  assert.deepEqual(event.payload, { profile: "standard" });
-});
-
-test("worker protocol rejects malformed event lines", () => {
-  assert.throws(
-    () => parseWorkerEventLine("{not-json"),
-    /MALFORMED_WORKER_EVENT/
-  );
-  assert.throws(
-    () => parseWorkerEventLine(JSON.stringify({
-      protocol_version: "2",
-      job_id: "job-1",
-      event_type: "crawl.started",
-      timestamp: "2026-12-08T00:00:00Z",
-      payload: {}
-    })),
-    /UNSUPPORTED_WORKER_PROTOCOL/
-  );
-});
-
-test("worker manager marks an executable crash as failed", async () => {
-  const { database, directory } = createTestServer();
-  const project = database.createProject({
-    name: "Missing worker",
-    targetUrl: "https://example.com/"
-  });
-  const run = database.createCrawlRun(project.id, 1, 0);
-  const manager = new WorkerManager(
-    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
-    "python-that-does-not-exist"
-  );
-  manager.start(database, project.id, run, {
-    jobId: run.id,
-    targetUrl: project.targetUrl,
-    profile: "standard",
-    maxPages: 1,
-    maxDepth: 0,
-    maxRequests: 10,
-    maxDurationSeconds: 60,
-    concurrency: 1,
-    downloadDelay: 0,
-    timeoutSeconds: 10,
-    retryLimit: 0,
-    maxResponseBytes: 1024 * 1024,
-    maxAssetBytes: 1024 * 1024,
-    maxTotalAssetBytes: 10 * 1024 * 1024,
-    allowedDomains: ["example.com"],
-    allowSubdomains: true,
-    playwrightMode: "disabled"
-  });
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  assert.equal(database.getCrawlRun(run.id)?.status, "failed");
-  assert.match(database.getCrawlRun(run.id)?.error ?? "", /WORKER_START_FAILED|ENOENT|WORKER_EXITED/);
-  database.close();
-  fs.rmSync(directory, { recursive: true, force: true });
-});
-
-test("worker manager marks invalid Python worker configuration as failed", async () => {
-  const { database, directory } = createTestServer();
-  const project = database.createProject({
-    name: "Invalid worker",
-    targetUrl: "https://example.com/"
-  });
-  const run = database.createCrawlRun(project.id, 1, 0);
-  const manager = new WorkerManager(
-    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
-    "python"
-  );
-  manager.start(database, project.id, run, {
-    jobId: run.id,
-    targetUrl: "https://example.com/",
-    profile: "standard",
-    maxPages: 0,
-    maxDepth: 0,
-    maxRequests: 1,
-    maxDurationSeconds: 60,
-    concurrency: 1,
-    downloadDelay: 0,
-    timeoutSeconds: 30,
-    retryLimit: 0,
-    maxResponseBytes: 1024,
-    maxAssetBytes: 1024,
-    maxTotalAssetBytes: 4096,
-    allowedDomains: ["example.com"],
-    allowSubdomains: true,
-    playwrightMode: "disabled"
-  });
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const current = database.getCrawlRun(run.id);
-    if (current?.status === "failed" || current?.status === "completed" || current?.status === "cancelled") break;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  const updated = database.getCrawlRun(run.id);
-  assert.equal(updated?.status, "failed");
-  assert.match(updated?.error ?? "", /max_pages|INVALID_CONFIGURATION|WORKER_EXITED/);
-  database.close();
-  fs.rmSync(directory, { recursive: true, force: true });
-});
-
-test("worker manager crawls a controlled local fixture and persists a page", async () => {
-  const { database, directory } = createTestServer();
-  const fixture = http.createServer((_request, response) => {
-    response.writeHead(200, { "Content-Type": "text/html" });
-    response.end(`
-      <!doctype html>
-      <html lang="en">
-        <head>
-          <title>Local fixture</title>
-          <meta name="description" content="Controlled test page">
-        </head>
-        <body><main><h1>Fixture heading</h1><p>Fixture content</p></main></body>
-      </html>
-    `);
-  });
-  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
-  const address = fixture.address();
-  assert.equal(typeof address === "object" && address !== null, true);
-  if (typeof address !== "object" || address === null) throw new Error("Fixture address unavailable");
-
-  const project = database.createProject({
-    name: "Local fixture crawl",
-    targetUrl: `http://127.0.0.1:${address.port}/`
-  });
-  const run = database.createCrawlRun(project.id, 1, 0);
-  const manager = new WorkerManager(
-    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
-    "python"
-  );
-  manager.start(database, project.id, run, {
-    jobId: run.id,
-    targetUrl: project.targetUrl,
-    profile: "standard",
-    maxPages: 1,
-    maxDepth: 0,
-    maxRequests: 10,
-    maxDurationSeconds: 60,
-    concurrency: 1,
-    downloadDelay: 0,
-    timeoutSeconds: 10,
-    retryLimit: 0,
-    maxResponseBytes: 1024 * 1024,
-    maxAssetBytes: 1024 * 1024,
-    maxTotalAssetBytes: 10 * 1024 * 1024,
-    allowedDomains: ["127.0.0.1"],
-    allowSubdomains: false,
-    playwrightMode: "disabled",
-    allowPrivateTestTargets: true
-  });
-
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const current = database.getCrawlRun(run.id);
-    if (current?.status === "completed" || current?.status === "failed") break;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-
-  const completed = database.getCrawlRun(run.id);
-  const pages = database.listCrawledPages(run.id);
-  assert.equal(completed?.status, "completed");
-  assert.equal(pages.length, 1);
-  assert.equal(pages[0]?.title, "Local fixture");
-  assert.equal(pages[0]?.url, project.targetUrl);
-  await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
-  database.close();
-  fs.rmSync(directory, { recursive: true, force: true });
-});
-
-test("worker manager cancellation marks an active crawl cancelled", async () => {
-  const { database, directory } = createTestServer();
-  const fixture = http.createServer((_request, response) => {
-    setTimeout(() => {
-      response.writeHead(200, { "Content-Type": "text/html" });
-      response.end("<html><body><h1>Slow fixture</h1></body></html>");
-    }, 3000);
-  });
-  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
-  const address = fixture.address();
-  if (typeof address !== "object" || address === null) throw new Error("Fixture address unavailable");
-
-  const project = database.createProject({
-    name: "Cancelled fixture crawl",
-    targetUrl: `http://127.0.0.1:${address.port}/`
-  });
-  const run = database.createCrawlRun(project.id, 1, 0);
-  const manager = new WorkerManager(
-    path.resolve(process.cwd(), "..", "..", "..", "scrapy-2.20.0"),
-    "python"
-  );
-  manager.start(database, project.id, run, {
-    jobId: run.id,
-    targetUrl: project.targetUrl,
-    profile: "standard",
-    maxPages: 1,
-    maxDepth: 0,
-    maxRequests: 10,
-    maxDurationSeconds: 60,
-    concurrency: 1,
-    downloadDelay: 0,
-    timeoutSeconds: 10,
-    retryLimit: 0,
-    maxResponseBytes: 1024 * 1024,
-    maxAssetBytes: 1024 * 1024,
-    maxTotalAssetBytes: 10 * 1024 * 1024,
-    allowedDomains: ["127.0.0.1"],
-    allowSubdomains: false,
-    playwrightMode: "disabled",
-    allowPrivateTestTargets: true
-  });
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.equal(manager.cancel(run.id, database), true);
-  await new Promise((resolve) => setTimeout(resolve, 800));
-  assert.equal(database.getCrawlRun(run.id)?.status, "cancelled");
-  await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
-  database.close();
-  fs.rmSync(directory, { recursive: true, force: true });
-});
 
 function createTestServer() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-"));
@@ -276,7 +38,6 @@ test("health endpoint reports a connected database", async () => {
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
 });
-
 test("persists crawl errors on failed pages", () => {
   const { database, directory } = createTestServer();
   const project = database.createProject({ name: "Failed page", targetUrl: "https://example.com/" });
@@ -322,17 +83,26 @@ test("asset records deduplicate references and report persisted download outcome
     filename: "image.png",
     extension: "png",
     sourcePage: "https://example.com/",
-    discoveryMethod: "rendered-dom"
+    discoveryMethod: "rendered-dom",
+    sourceStylesheets: ["https://example.com/css/main.css"],
+    originalReferences: ["../images/hero.png"]
   };
   const first = database.registerCrawlAsset(input);
   const second = database.registerCrawlAsset({
     ...input,
     sourcePage: "https://example.com/gallery",
-    discoveryMethod: "performance-timing"
+    discoveryMethod: "performance-timing",
+    sourceStylesheets: ["https://example.com/css/gallery.css"],
+    originalReferences: ["/images/hero.png"]
   });
   assert.equal(first.id, second.id);
   assert.equal(second.referenceCount, 2);
   assert.deepEqual(second.sourcePages, ["https://example.com/", "https://example.com/gallery"]);
+  assert.deepEqual(second.sourceStylesheets, [
+    "https://example.com/css/main.css",
+    "https://example.com/css/gallery.css"
+  ]);
+  assert.deepEqual(second.originalReferences, ["../images/hero.png", "/images/hero.png"]);
   database.updateCrawlAsset(first.id, {
     requestMethod: "GET",
     resourceType: "image",
@@ -382,6 +152,66 @@ test("asset records deduplicate references and report persisted download outcome
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test("telemetry and genuine 404 responses retain distinct persisted statuses", () => {
+  const { database, directory } = createTestServer();
+  const project = database.createProject({ name: "Diagnostic assets", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const telemetry = database.registerCrawlAsset({
+    projectId: project.id,
+    runId: run.id,
+    url: "https://example.com/cdn-cgi/rum?",
+    canonicalUrl: "https://example.com/cdn-cgi/rum?",
+    category: "unknown",
+    filename: "rum",
+    extension: null,
+    sourcePage: "https://example.com/",
+    discoveryMethod: "browser-network"
+  });
+  database.updateCrawlAsset(telemetry.id, {
+    requestMethod: "POST",
+    resourceType: "xhr",
+    initiatorType: "xmlhttprequest",
+    browserStatus: 204,
+    browserMimeType: "text/plain",
+    downloadStatus: "skipped",
+    errorMessage: "NON_ASSET_TELEMETRY"
+  });
+  const missing = database.registerCrawlAsset({
+    projectId: project.id,
+    runId: run.id,
+    url: "https://example.com/css/missing.css",
+    canonicalUrl: "https://example.com/css/missing.css",
+    category: "stylesheet",
+    filename: "missing.css",
+    extension: "css",
+    sourcePage: "https://example.com/",
+    discoveryMethod: "cssom",
+    sourceStylesheets: ["https://example.com/css/index.css"],
+    originalReferences: ["missing.css"]
+  });
+  database.updateCrawlAsset(missing.id, {
+    httpStatus: 404,
+    mimeType: "text/html",
+    downloadStatus: "failed",
+    errorMessage: "HTTP_404"
+  });
+
+  const assets = database.listCrawlAssets(run.id);
+  const report = database.getCrawlAssetReport(run.id);
+  assert.equal(assets.find((asset) => asset.id === telemetry.id)?.downloadStatus, "skipped");
+  assert.equal(assets.find((asset) => asset.id === telemetry.id)?.errorMessage, "NON_ASSET_TELEMETRY");
+  assert.equal(assets.find((asset) => asset.id === telemetry.id)?.browserStatus, 204);
+  assert.equal(assets.find((asset) => asset.id === missing.id)?.downloadStatus, "failed");
+  assert.equal(assets.find((asset) => asset.id === missing.id)?.httpStatus, 404);
+  assert.deepEqual(assets.find((asset) => asset.id === missing.id)?.sourceStylesheets, [
+    "https://example.com/css/index.css"
+  ]);
+  assert.equal(report.skippedAssets, 1);
+  assert.equal(report.failedAssets, 1);
+  database.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
 test("crawl asset API filters and paginates results while returning run-wide report", async () => {
   const { database, server, directory } = createTestServer();
   const project = database.createProject({ name: "Asset API", targetUrl: "https://example.com/" });
@@ -389,7 +219,7 @@ test("crawl asset API filters and paginates results while returning run-wide rep
   const createAsset = (input: {
     name: string;
     category: "image" | "stylesheet";
-    status: "downloaded" | "failed" | "pending";
+    status: "downloaded" | "failed" | "pending" | "skipped" | "blocked";
   }) => {
     const url = `https://cdn.example.com/${input.name}`;
     const asset = database.registerCrawlAsset({
@@ -418,6 +248,8 @@ test("crawl asset API filters and paginates results while returning run-wide rep
   createAsset({ name: "hero.png", category: "image", status: "downloaded" });
   createAsset({ name: "missing.png", category: "image", status: "failed" });
   createAsset({ name: "site.css", category: "stylesheet", status: "pending" });
+  createAsset({ name: "unsupported.bin", category: "image", status: "skipped" });
+  createAsset({ name: "private.bin", category: "image", status: "blocked" });
 
   const filtered = await server.inject({
     method: "GET",
@@ -427,17 +259,19 @@ test("crawl asset API filters and paginates results while returning run-wide rep
   assert.deepEqual(filtered.json().pagination, { limit: 1, offset: 0, total: 1 });
   assert.equal(filtered.json().assets[0].errorMessage, "HTTP_404");
   assert.equal("storagePath" in filtered.json().assets[0], false);
-  assert.equal(filtered.json().report.discoveredAssets, 3);
+  assert.equal(filtered.json().report.discoveredAssets, 5);
   assert.equal(filtered.json().report.downloadedAssets, 1);
   assert.equal(filtered.json().report.failedAssets, 1);
   assert.equal(filtered.json().report.pendingAssets, 1);
+  assert.equal(filtered.json().report.skippedAssets, 1);
+  assert.equal(filtered.json().report.blockedAssets, 1);
 
   const secondPage = await server.inject({
     method: "GET",
     url: `/api/crawl-runs/${run.id}/assets?limit=1&offset=1`
   });
   assert.equal(secondPage.statusCode, 200);
-  assert.equal(secondPage.json().pagination.total, 3);
+  assert.equal(secondPage.json().pagination.total, 5);
   assert.equal(secondPage.json().assets.length, 1);
 
   const invalidFilter = await server.inject({
@@ -469,7 +303,6 @@ test("crawl asset API filters and paginates results while returning run-wide rep
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
 });
-
 test("asset normalization, type recognition, image metadata, and file hashing are bounded and factual", async () => {
   assert.equal(normalizeAssetUrl("../hero.png#section", "https://example.com/assets/"), "https://example.com/hero.png");
   assert.equal(normalizeAssetUrl("data:image/png;base64,abc"), null);
@@ -555,6 +388,289 @@ test("blocks private-network crawl targets", async () => {
   });
   assert.equal(response.statusCode, 400);
   assert.equal(response.json().error.code, "PRIVATE_NETWORK_BLOCKED");
+  await server.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("URL safety rejects special-use addresses and mixed public/private DNS answers", async () => {
+  for (const address of [
+    "0.1.2.3",
+    "127.0.0.1",
+    "169.254.1.1",
+    "192.0.2.1",
+    "198.51.100.1",
+    "203.0.113.1",
+    "224.0.0.1",
+    "::",
+    "::1",
+    "fc00::1",
+    "fe80::1",
+    "fec0::1",
+    "2001:db8::1",
+    "::ffff:127.0.0.1"
+  ]) {
+    assert.equal(isPrivateIp(address), true, `${address} should not be publicly routable`);
+  }
+  assert.equal(isPrivateIp("8.8.8.8"), false);
+  assert.equal(isPrivateIp("2001:4860:4860::8888"), false);
+
+  const resolution = await resolvePublicHttpUrl(
+    "https://rebind.example/",
+    async () => [{ address: "93.184.216.34", family: 4 }]
+  );
+  assert.equal(resolution.address, "93.184.216.34");
+  await assert.rejects(
+    resolvePublicHttpUrl(
+      "https://rebind.example/",
+      async () => [
+        { address: "93.184.216.34", family: 4 },
+        { address: "10.0.0.2", family: 4 }
+      ]
+    ),
+    /PRIVATE_NETWORK_BLOCKED/
+  );
+});
+
+test("pinned public HTTP keeps the hostname while connecting to the validated address", async () => {
+  let observedHost = "";
+  const fixture = http.createServer((request, response) => {
+    observedHost = request.headers.host ?? "";
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.end("pinned response");
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+  const port = (fixture.address() as { port: number }).port;
+  try {
+    const response = await requestPinnedPublicHttp({
+      url: new URL(`http://rebind.example:${port}/`),
+      address: "127.0.0.1",
+      family: 4
+    });
+    assert.equal(await response.text(), "pinned response");
+    assert.equal(observedHost, `rebind.example:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => fixture.close((error) => error ? reject(error) : resolve()));
+  }
+
+  await assert.rejects(fetchPublicHttp("http://127.0.0.1/"), /PRIVATE_NETWORK_BLOCKED/);
+});
+
+test("each public HTTP redirect destination is revalidated before connection", async () => {
+  const checkedUrls: string[] = [];
+  let requestCount = 0;
+  const resolve = async (input: string) => {
+    checkedUrls.push(input);
+    return resolvePublicHttpUrl(input, async () => {
+      if (new URL(input).hostname === "internal.example") {
+        return [{ address: "10.0.0.4", family: 4 }];
+      }
+      return [{ address: "93.184.216.34", family: 4 }];
+    });
+  };
+  await assert.rejects(
+    fetchPublicHttpWithRedirects(
+      "https://public.example/robots.txt",
+      {},
+      5,
+      resolve,
+      async () => {
+        requestCount++;
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://internal.example/private" }
+        });
+      }
+    ),
+    /PRIVATE_NETWORK_BLOCKED/
+  );
+  assert.deepEqual(checkedUrls, [
+    "https://public.example/robots.txt",
+    "http://internal.example/private"
+  ]);
+  assert.equal(requestCount, 1);
+});
+
+test("public HTTP responses report the final URL after redirects", async () => {
+  const fixture = http.createServer((request, response) => {
+    if (request.url === "/start.css") {
+      response.writeHead(302, { location: "/styles/final.css" });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/css" });
+    response.end("body { color: red }");
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+  const port = (fixture.address() as { port: number }).port;
+  const resolveFixture = async (input: string) => ({
+    url: new URL(input),
+    address: "127.0.0.1",
+    family: 4 as const
+  });
+  try {
+    const response = await fetchPublicHttpWithRedirects(
+      `http://fixture.example:${port}/start.css`,
+      {},
+      5,
+      resolveFixture
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.url, `http://fixture.example:${port}/styles/final.css`);
+    assert.equal(await response.text(), "body { color: red }");
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      fixture.close((error) => error ? reject(error) : resolve())
+    );
+  }
+});
+
+test("public HTTP retries transient fixture failures and does not retry POST", async () => {
+  let getRequests = 0;
+  let postRequests = 0;
+  let longRetryRequests = 0;
+  let missingRequests = 0;
+  const fixture = http.createServer((request, response) => {
+    if (request.method === "POST") {
+      postRequests++;
+      response.writeHead(503, { "retry-after": "0" });
+      response.end("temporary failure");
+      return;
+    }
+
+    if (request.url === "/long-retry-after") {
+      longRetryRequests++;
+      response.writeHead(429, { "retry-after": "10" });
+      response.end("retry later");
+      return;
+    }
+    if (request.url === "/missing.css") {
+      missingRequests++;
+      response.writeHead(404, { "content-type": "text/html" });
+      response.end("not found");
+      return;
+    }
+
+    getRequests++;
+    if (getRequests === 1) {
+      response.writeHead(429, { "retry-after": "0" });
+      response.end("rate limited");
+    } else if (getRequests === 2) {
+      request.socket.destroy();
+    } else if (getRequests === 3) {
+      response.writeHead(503, { "retry-after": "0" });
+      response.end("temporary failure");
+    } else {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end("ok");
+    }
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+  const port = (fixture.address() as { port: number }).port;
+  const resolveFixture = async (input: string) => ({
+    url: new URL(input),
+    address: "127.0.0.1",
+    family: 4 as const
+  });
+  try {
+    const response = await fetchPublicHttpWithRetries(
+      `http://fixture.example:${port}/resource`,
+      { method: "GET" },
+      3,
+      resolveFixture
+    );
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "ok");
+    assert.equal(getRequests, 4);
+
+    const postResponse = await fetchPublicHttpWithRetries(
+      `http://fixture.example:${port}/resource`,
+      { method: "POST" },
+      3,
+      resolveFixture
+    );
+    assert.equal(postResponse.status, 503);
+    assert.equal(postRequests, 1);
+
+    const delayedResponse = await fetchPublicHttpWithRetries(
+      `http://fixture.example:${port}/long-retry-after`,
+      { method: "GET" },
+      3,
+      resolveFixture
+    );
+    assert.equal(delayedResponse.status, 429);
+    assert.equal(longRetryRequests, 1);
+
+    const missingResponse = await fetchPublicHttpWithRetries(
+      `http://fixture.example:${port}/missing.css`,
+      { method: "GET" },
+      3,
+      resolveFixture
+    );
+    assert.equal(missingResponse.status, 404);
+    assert.equal(await missingResponse.text(), "not found");
+    assert.equal(missingRequests, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      fixture.close((error) => error ? reject(error) : resolve())
+    );
+  }
+});
+
+test("public HTTP enforces request timeouts and redirect limits", async () => {
+  const slowServer = http.createServer((_request, response) => {
+    setTimeout(() => {
+      response.end("too late");
+    }, 100);
+  });
+  await new Promise<void>((resolve) => slowServer.listen(0, "127.0.0.1", resolve));
+  const port = (slowServer.address() as { port: number }).port;
+  try {
+    await assert.rejects(
+      requestPinnedPublicHttp(
+        { url: new URL(`http://slow.example:${port}/`), address: "127.0.0.1", family: 4 },
+        { signal: AbortSignal.timeout(10) }
+      )
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) => slowServer.close((error) => error ? reject(error) : resolve()));
+  }
+
+  let redirectsRequested = 0;
+  const resolvePublic = async (input: string) =>
+    resolvePublicHttpUrl(input, async () => [{ address: "93.184.216.34", family: 4 }]);
+  await assert.rejects(
+    fetchPublicHttpWithRedirects(
+      "https://public.example/start",
+      {},
+      2,
+      resolvePublic,
+      async () => {
+        redirectsRequested++;
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/next" }
+        });
+      }
+    ),
+    /TOO_MANY_RESOURCE_REDIRECTS/
+  );
+  assert.equal(redirectsRequested, 3);
+});
+
+test("project deletion and pending crawl cancellation preserve lifecycle responses", async () => {
+  const { database, server, directory } = createTestServer();
+  const project = database.createProject({ name: "Lifecycle", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+
+  const cancelled = await server.inject({ method: "POST", url: `/api/crawl-runs/${run.id}/cancel` });
+  assert.equal(cancelled.statusCode, 200);
+  assert.equal(cancelled.json().run.status, "cancelled");
+  const repeatedCancel = await server.inject({ method: "POST", url: `/api/crawl-runs/${run.id}/cancel` });
+  assert.equal(repeatedCancel.statusCode, 409);
+
+  const deleted = await server.inject({ method: "DELETE", url: `/api/projects/${project.id}` });
+  assert.equal(deleted.statusCode, 204);
+  assert.equal(database.getProject(project.id), undefined);
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
 });
@@ -701,7 +817,9 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
     filename: "hero.png",
     extension: "png",
     sourcePage: "https://example.com/",
-    discoveryMethod: "rendered-dom"
+    discoveryMethod: "rendered-dom",
+    sourceStylesheets: ["https://example.com/styles/site.css"],
+    originalReferences: ["../images/hero.png"]
   });
   database.updateCrawlAsset(imageAsset.id, {
     downloadStatus: "downloaded",
@@ -762,6 +880,8 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
       downloadStatus: string;
       sha256: string | null;
       errorMessage: string | null;
+      sourceStylesheets: string[];
+      originalReferences: string[];
     }>;
     pages: Array<{ resources: Array<{ url: string; path: string | null; downloadStatus: string | null }> }>;
   };
@@ -771,6 +891,8 @@ test("completed crawl archives include page snapshots, screenshots, assets, and 
   const inventoryImage = manifest.assets.find((asset) => asset.url === imageUrl);
   assert.equal(inventoryImage?.available, true);
   assert.equal(inventoryImage?.downloadStatus, "downloaded");
+  assert.deepEqual(inventoryImage?.sourceStylesheets, ["https://example.com/styles/site.css"]);
+  assert.deepEqual(inventoryImage?.originalReferences, ["../images/hero.png"]);
   assert.equal(inventoryImage?.sha256, createHash("sha256").update("asset inventory bytes").digest("hex"));
   assert.equal(strFromU8(contents[inventoryImage!.path!]!), "asset inventory bytes");
   const missingImage = manifest.assets.find((asset) => asset.url === missingImageUrl);
@@ -858,10 +980,17 @@ test("HTML discovery follows base URLs, responsive media, embedded content, and 
 
 test("resource discovery merges methods and browser observations and limits interaction candidates", () => {
   const merged = mergeResourceDiscoveries([
-    { url: "/images/hero.png#preview", discoveryMethod: "source-html" },
+    {
+      url: "/images/hero.png#preview",
+      discoveryMethod: "source-html",
+      sourceStylesheets: ["https://example.com/css/main.css"],
+      originalReferences: ["../images/hero.png"]
+    },
     {
       url: "https://example.com/images/hero.png",
       discoveryMethod: "browser-network",
+      sourceStylesheets: ["https://example.com/css/gallery.css"],
+      originalReferences: ["/images/hero.png"],
       browserMetadata: { browserStatus: 200, browserMimeType: "image/png", resourceType: "image" }
     }
   ], "https://example.com/");
@@ -872,6 +1001,11 @@ test("resource discovery merges methods and browser observations and limits inte
     browserMimeType: "image/png",
     resourceType: "image"
   });
+  assert.deepEqual(merged[0]?.sourceStylesheets, [
+    "https://example.com/css/main.css",
+    "https://example.com/css/gallery.css"
+  ]);
+  assert.deepEqual(merged[0]?.originalReferences, ["../images/hero.png", "/images/hero.png"]);
   assert.equal(isSafeInteractionCandidate({
     tagName: "button", role: "tab", label: "Gallery", hasControlTarget: true, insideForm: false, disabled: false
   }), true);
@@ -881,6 +1015,50 @@ test("resource discovery merges methods and browser observations and limits inte
   assert.equal(isSafeInteractionCandidate({
     tagName: "button", role: "button", label: "Open menu", hasControlTarget: true, insideForm: true, disabled: false
   }), false);
+});
+
+test("CSSOM references resolve against declaring stylesheets and retain nested import provenance", () => {
+  const documentBase = "https://www.siman.li/";
+  const rules = [
+    { cssText: '@import "colors.css";', stylesheetUrl: "https://www.siman.li/sofungarden/css/index.css" },
+    { cssText: '@import "./palette/theme.css";', stylesheetUrl: "https://www.siman.li/sofungarden/css/tokens/index.css" },
+    { cssText: 'body { background: url("../img/cursor.svg") }', stylesheetUrl: "https://www.siman.li/sofungarden/css/cascade.css" },
+    { cssText: 'body { mask: url("../img/cursor.svg") }', stylesheetUrl: "https://www.siman.li/sofungarden/components/extra.css" },
+    { cssText: '.inline { background: url("images/inline.png") }', stylesheetUrl: null }
+  ];
+  const references = extractCssomResourceReferences(rules, documentBase);
+  const byUrl = new Map(references.map((reference) => [reference.url, reference]));
+  assert.deepEqual(byUrl.get("https://www.siman.li/sofungarden/css/colors.css"), {
+    url: "https://www.siman.li/sofungarden/css/colors.css",
+    sourceStylesheets: ["https://www.siman.li/sofungarden/css/index.css"],
+    originalReferences: ["colors.css"]
+  });
+  assert.deepEqual(byUrl.get("https://www.siman.li/sofungarden/img/cursor.svg"), {
+    url: "https://www.siman.li/sofungarden/img/cursor.svg",
+    sourceStylesheets: [
+      "https://www.siman.li/sofungarden/css/cascade.css",
+      "https://www.siman.li/sofungarden/components/extra.css"
+    ],
+    originalReferences: ["../img/cursor.svg"]
+  });
+  assert.equal(byUrl.has("https://www.siman.li/images/inline.png"), true);
+  assert.equal(byUrl.has("https://www.siman.li/sofungarden/css/tokens/palette/theme.css"), true);
+
+  const inline = extractCssResourceReferences(
+    '.hero { background: url("../img/hero.png") }',
+    "https://www.siman.li/pages/catalog/index.html"
+  );
+  assert.deepEqual(inline, [{
+    url: "https://www.siman.li/pages/img/hero.png",
+    originalReference: "../img/hero.png"
+  }]);
+});
+
+test("Cloudflare RUM endpoint is narrowly classified as non-asset telemetry", () => {
+  assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/rum?"), true);
+  assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/rum?ray=abc"), true);
+  assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/image/fit=cover/logo.png"), false);
+  assert.equal(isCloudflareRumTelemetryUrl("https://www.siman.li/cdn-cgi/rum-data"), false);
 });
 
 test("a redirected depth-zero page is archived as the root homepage", async () => {
@@ -1029,40 +1207,4 @@ test("AI provider defaults disabled and sharing requires opt-in", async () => {
 
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
-});
-
-test("robots.txt redirect destination is revalidated against private networks", async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-redirect-robots-"));
-  const redirectTarget = "http://127.0.0.1:9/" + Math.floor(Math.random() * 100000);
-
-  const robotsServer = http.createServer((req, res) => {
-    if (req.url === "/robots.txt") {
-      res.writeHead(301, { Location: redirectTarget });
-      res.end();
-    } else {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-
-  await new Promise<void>((resolve) => robotsServer.listen(0, "127.0.0.1", resolve));
-  const robotsPort = (robotsServer.address() as { port: number }).port;
-  const robotsOrigin = `http://127.0.0.1:${robotsPort}`;
-
-  const { server, directory: dbDir } = createTestServer();
-  const project = database.createProject({ name: "Redirect robots", targetUrl: robotsOrigin });
-  const run = database.createCrawlRun(project.id, 1, 0);
-
-  const crawler = (server as any).crawler;
-  if (crawler) {
-    await crawler.run(database, project.id, run.id, robotsOrigin, 1, 0);
-  }
-
-  const runRecord = database.getCrawlRun(run.id);
-  assert.ok(runRecord, "crawl run record should exist");
-
-  await server.close();
-  robotsServer.close();
-  fs.rmSync(directory, { recursive: true, force: true });
-  fs.rmSync(dbDir, { recursive: true, force: true });
 });

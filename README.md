@@ -1,78 +1,43 @@
 # Scrawler — Website Frontend Extractor
 
-Scrawler is a TypeScript monorepo for building a controlled website frontend extraction and reconstruction workspace.
+Scrawler is a local TypeScript workspace for crawling authorized public websites, cataloguing fetched assets, exporting crawl archives, generating evidence-based analysis, and editing a starter React/Vite reconstruction.
 
-## Current status
+## Current implementation
 
-Scrawler has working local project management, Playwright crawling, persisted crawl/page/asset records, bounded multi-source asset discovery, streamed downloads, ZIP export with an asset manifest, evidence-backed analysis, generic React/Vite reconstruction, Studio operations, local Git helpers, and an optional AI task adapter.
+Implemented workflows include local project CRUD; bounded Playwright crawling and cancellation; persisted page, crawl, and asset data; category/status/MIME/source-page asset filters and sorting; paginated inventory and media/image previews; ZIP export; analysis; reconstruction; Studio files, checkpoints, builds, validation, and local Git initialization; and an optional server-configured AI adapter with per-task sharing opt-in.
 
-The asset inventory API supports run-level listing, category/status filtering, pagination, and an aggregate report. The current web UI shows a basic inventory panel for the selected crawl; it is not yet the dedicated Assets tab/page from the design specification. The graphite monochrome redesign and full responsive shell are also still in progress. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) and [docs/IMPLEMENTATION_ROADMAP.md](docs/IMPLEMENTATION_ROADMAP.md).
+The UI uses a graphite monochrome shell with project tabs, responsive navigation and Studio panels, accessible dialogs/drawers, toast notifications, loading/error/empty states, and reduced-motion handling. Automated component/API tests are present. Full browser E2E workflows and a controlled real-browser crawler fixture have **not** been implemented or verified. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
-Asset extraction is bounded and cannot guarantee a complete offline mirror of arbitrary websites. Review [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) before relying on archive completeness.
+Extraction is budgeted and cannot guarantee a complete offline mirror of arbitrary websites. Read [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) before use.
 
-## Requirements
+## Requirements and setup
 
 - Node.js 22 or newer
 - npm 10 or newer
-- Python 3.11 or newer with Scrapy Miaw installed
-
-## Setup
 
 ```powershell
-Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web
-npm.cmd run start:all
-```
-
-Untuk startup berikutnya tanpa instalasi ulang:
-
-```powershell
-npm.cmd run start:all:fast
-```
-
-Perintah ini otomatis:
-
-- membuat `.env` dari `.env.example` jika belum ada;
-- membuat atau memakai `.venv` pada repository Scrapy;
-- menjalankan `npm install`;
-- menginstal Scrapy Miaw dalam mode editable;
-- mengatur executable Python dan repository Scrapy untuk API;
-- menjalankan API dan frontend;
-- membuka `http://localhost:5173` secara otomatis.
-
-Open `http://localhost:5173`. Create a project, open its Crawl tab, select a
-profile and browser mode, then start the crawl.
-
-## Run integration tests
-
-```powershell
-Set-Location C:\Users\ReppMalefitz\Documents\scrapy-2.20.0
-python -m pytest -q tests/test_scrapy_miaw_protocol.py tests/test_scrapy_miaw_worker.py
-
-Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web\apps\api
-npx.cmd tsx --test --test-name-pattern="worker" test/health.test.ts
-
-Set-Location C:\Users\ReppMalefitz\Documents\scrawler-web
-npm.cmd run typecheck
-npm.cmd run build
-```
-
-Open `http://localhost:5173`. The API listens on `http://127.0.0.1:8787`.
-
-## Commands
-
-```powershell
+npm.cmd install
+Copy-Item .env.example .env
 npm.cmd run dev
+```
+
+Open `http://localhost:5173`. By default, the API listens on `http://127.0.0.1:8787`. Set local paths and optional crawler/AI settings in `.env`; keep credentials private.
+
+## Validation commands
+
+```powershell
+npm.cmd test
+npm.cmd run test -w apps/web
 npm.cmd run typecheck
-npm.cmd run test
 npm.cmd run build
 npm.cmd run lint
-npm.cmd start
+git diff --check
 ```
 
-## Storage
+The root `test` script runs the API suite; run the web workspace test command separately. The current `lint` scripts are TypeScript checks, not ESLint.
 
-Local SQLite data is stored at `apps/api/data/scrawler.db` by default. Set `DATABASE_PATH` in `.env` to change it. PostgreSQL and distributed storage adapters are future infrastructure and are not silently simulated.
+## Storage and security
 
-## Security
+SQLite is the source of truth (`apps/api/data/scrawler.db` by default); crawl artifacts are stored under `apps/api/data/artifacts`. Override these with `DATABASE_PATH` and `ARTIFACTS_PATH`. The API binds to loopback by default. Public HTTP(S) destinations are resolved, checked against private/special-use ranges, and connected to using the validated IP; redirects are manually revalidated and bounded. These controls are not a substitute for OS-level egress isolation or a hardened browser sandbox.
 
-Only public HTTP(S) targets are intended for crawling. URL checks, browser request routing, and manual asset redirect validation are implemented, but robots/sitemap redirect validation and DNS-to-connection pinning remain limitations. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+See [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) for routes and [docs/TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) for measured coverage and gaps.

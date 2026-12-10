@@ -79,6 +79,8 @@ export class Database {
         browser_status INTEGER,
         browser_mime_type TEXT,
         browser_content_length INTEGER,
+        source_stylesheets TEXT NOT NULL DEFAULT '[]',
+        original_references TEXT NOT NULL DEFAULT '[]',
         size_bytes INTEGER,
         width INTEGER,
         height INTEGER,
@@ -209,7 +211,9 @@ export class Database {
       referrer_url: "TEXT",
       browser_status: "INTEGER",
       browser_mime_type: "TEXT",
-      browser_content_length: "INTEGER"
+      browser_content_length: "INTEGER",
+      source_stylesheets: "TEXT NOT NULL DEFAULT '[]'",
+      original_references: "TEXT NOT NULL DEFAULT '[]'"
     };
     for (const [name, definition] of Object.entries(additions)) {
       if (!columns.includes(name)) {
@@ -359,21 +363,6 @@ export class Database {
     return result;
   }
 
-  updateCrawledPage(
-    id: string,
-    values: Pick<CrawledPage, "screenshotPath" | "domSnapshotPath">
-  ): CrawledPage | undefined {
-    const row = this.db.prepare(
-      "SELECT id, run_id, url, title, status_code, crawl_error, inaccessible_stylesheets, discovery_limits_reached, interaction_discovery_ran, interaction_count, depth, html_bytes, screenshot_path, dom_snapshot_path, stylesheet_urls, script_urls, asset_urls, extracted_css, downloaded_assets, crawled_at FROM crawled_pages WHERE id = ?"
-    ).get(id);
-    if (!row) return undefined;
-    this.db.prepare(
-      "UPDATE crawled_pages SET screenshot_path = ?, dom_snapshot_path = ? WHERE id = ?"
-    ).run(values.screenshotPath, values.domSnapshotPath, id);
-    const existing = this.listCrawledPages(String(row.run_id)).find((page) => page.id === id);
-    return existing ? { ...existing, ...values } : undefined;
-  }
-
   listCrawledPages(runId: string): CrawledPage[] {
     const rows = this.db.prepare(
       "SELECT id, run_id, url, title, status_code, crawl_error, inaccessible_stylesheets, discovery_limits_reached, interaction_discovery_ran, interaction_count, depth, html_bytes, screenshot_path, dom_snapshot_path, stylesheet_urls, script_urls, asset_urls, extracted_css, downloaded_assets, crawled_at FROM crawled_pages WHERE run_id = ? ORDER BY crawled_at, rowid"
@@ -412,21 +401,28 @@ export class Database {
     extension: string | null;
     sourcePage: string;
     discoveryMethod: string;
+    sourceStylesheets?: string[];
+    originalReferences?: string[];
   }): CrawlAsset {
     const { sourcePage, discoveryMethod, ...recordInput } = input;
     const existing = this.getCrawlAssetByCanonicalUrl(input.runId, input.canonicalUrl);
     if (existing) {
       const sourcePages = [...new Set([...existing.sourcePages, sourcePage])];
       const discoveryMethods = [...new Set([...existing.discoveryMethods, discoveryMethod])];
+      const sourceStylesheets = [...new Set([...existing.sourceStylesheets, ...(input.sourceStylesheets ?? [])])];
+      const originalReferences = [...new Set([...existing.originalReferences, ...(input.originalReferences ?? [])])];
       const updated = {
         ...existing,
         sourcePages,
         discoveryMethods,
+        sourceStylesheets,
+        originalReferences,
         referenceCount: existing.referenceCount + 1
       };
       this.db.prepare(
-        "UPDATE crawl_assets SET source_pages = ?, discovery_methods = ?, reference_count = ? WHERE id = ?"
-      ).run(JSON.stringify(sourcePages), JSON.stringify(discoveryMethods), updated.referenceCount, existing.id);
+        "UPDATE crawl_assets SET source_pages = ?, discovery_methods = ?, source_stylesheets = ?, original_references = ?, reference_count = ? WHERE id = ?"
+      ).run(JSON.stringify(sourcePages), JSON.stringify(discoveryMethods), JSON.stringify(sourceStylesheets),
+        JSON.stringify(originalReferences), updated.referenceCount, existing.id);
       return updated;
     }
 
@@ -435,6 +431,8 @@ export class Database {
       ...recordInput,
       sourcePages: [sourcePage],
       discoveryMethods: [discoveryMethod],
+      sourceStylesheets: input.sourceStylesheets ?? [],
+      originalReferences: input.originalReferences ?? [],
       referenceCount: 1,
       finalUrl: null,
       mimeType: null,
@@ -461,12 +459,13 @@ export class Database {
       errorMessage: null
     };
     this.db.prepare(
-      "INSERT INTO crawl_assets (id, project_id, run_id, url, canonical_url, final_url, filename, extension, category, mime_type, http_status, content_encoding, size_bytes, width, height, source_pages, discovery_methods, reference_count, discovered_at, last_attempted_at, retry_count, download_status, archive_path, storage_path, sha256, duplicate_of_id, error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO crawl_assets (id, project_id, run_id, url, canonical_url, final_url, filename, extension, category, mime_type, http_status, content_encoding, size_bytes, width, height, source_pages, discovery_methods, source_stylesheets, original_references, reference_count, discovered_at, last_attempted_at, retry_count, download_status, archive_path, storage_path, sha256, duplicate_of_id, error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       asset.id, asset.projectId, asset.runId, asset.url, asset.canonicalUrl, asset.finalUrl, asset.filename,
       asset.extension, asset.category, asset.mimeType, asset.httpStatus, asset.contentEncoding, asset.sizeBytes,
       asset.width, asset.height, JSON.stringify(asset.sourcePages), JSON.stringify(asset.discoveryMethods),
-      asset.referenceCount, asset.discoveredAt, asset.lastAttemptedAt, asset.retryCount, asset.downloadStatus,
+      JSON.stringify(asset.sourceStylesheets), JSON.stringify(asset.originalReferences), asset.referenceCount,
+      asset.discoveredAt, asset.lastAttemptedAt, asset.retryCount, asset.downloadStatus,
       asset.archivePath, asset.storagePath, asset.sha256, asset.duplicateOfId, asset.errorMessage
     );
     return asset;
@@ -494,18 +493,19 @@ export class Database {
   updateCrawlAsset(id: string, values: Partial<Pick<CrawlAsset,
     "finalUrl" | "filename" | "extension" | "category" | "mimeType" | "httpStatus" | "contentEncoding" |
     "requestMethod" | "resourceType" | "initiatorType" | "referrerUrl" | "browserStatus" | "browserMimeType" | "browserContentLength" |
-    "discoveryMethods" | "sizeBytes" | "width" | "height" |
+    "discoveryMethods" | "sourceStylesheets" | "originalReferences" | "sizeBytes" | "width" | "height" |
     "lastAttemptedAt" | "retryCount" | "downloadStatus" | "archivePath" | "storagePath" | "sha256" | "duplicateOfId" | "errorMessage"
   >>): CrawlAsset | undefined {
     const existing = this.getCrawlAsset(id);
     if (!existing) return undefined;
     const next = { ...existing, ...values };
     this.db.prepare(
-      "UPDATE crawl_assets SET final_url = ?, filename = ?, extension = ?, category = ?, mime_type = ?, http_status = ?, content_encoding = ?, request_method = ?, resource_type = ?, initiator_type = ?, referrer_url = ?, browser_status = ?, browser_mime_type = ?, browser_content_length = ?, discovery_methods = ?, size_bytes = ?, width = ?, height = ?, last_attempted_at = ?, retry_count = ?, download_status = ?, archive_path = ?, storage_path = ?, sha256 = ?, duplicate_of_id = ?, error_message = ? WHERE id = ?"
+      "UPDATE crawl_assets SET final_url = ?, filename = ?, extension = ?, category = ?, mime_type = ?, http_status = ?, content_encoding = ?, request_method = ?, resource_type = ?, initiator_type = ?, referrer_url = ?, browser_status = ?, browser_mime_type = ?, browser_content_length = ?, discovery_methods = ?, source_stylesheets = ?, original_references = ?, size_bytes = ?, width = ?, height = ?, last_attempted_at = ?, retry_count = ?, download_status = ?, archive_path = ?, storage_path = ?, sha256 = ?, duplicate_of_id = ?, error_message = ? WHERE id = ?"
     ).run(
       next.finalUrl, next.filename, next.extension, next.category, next.mimeType, next.httpStatus, next.contentEncoding,
       next.requestMethod, next.resourceType, next.initiatorType, next.referrerUrl, next.browserStatus, next.browserMimeType,
-      next.browserContentLength, JSON.stringify(next.discoveryMethods), next.sizeBytes, next.width, next.height,
+      next.browserContentLength, JSON.stringify(next.discoveryMethods), JSON.stringify(next.sourceStylesheets),
+      JSON.stringify(next.originalReferences), next.sizeBytes, next.width, next.height,
       next.lastAttemptedAt, next.retryCount, next.downloadStatus,
       next.archivePath, next.storagePath, next.sha256, next.duplicateOfId, next.errorMessage, id
     );
@@ -827,6 +827,8 @@ export class Database {
       height: row.height == null ? null : Number(row.height),
       sourcePages: this.parseJsonArray(row.source_pages),
       discoveryMethods: this.parseJsonArray(row.discovery_methods),
+      sourceStylesheets: this.parseJsonArray(row.source_stylesheets),
+      originalReferences: this.parseJsonArray(row.original_references),
       referenceCount: Number(row.reference_count),
       discoveredAt: String(row.discovered_at),
       lastAttemptedAt: row.last_attempted_at == null ? null : String(row.last_attempted_at),

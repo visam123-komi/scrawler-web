@@ -81,6 +81,7 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
   const [result, setResult] = useState<Awaited<ReturnType<typeof getCrawlAssets>> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [selectedAsset, setSelectedAsset] = useState<CrawlAssetSummary | null>(null);
   const [previewError, setPreviewError] = useState(false);
 
@@ -132,7 +133,7 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
       active = false;
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [runId, runStatus, category, status, mimeFilter, sourcePageFilter, sortBy, sortDir, page]);
+  }, [runId, runStatus, category, status, mimeFilter, sourcePageFilter, sortBy, sortDir, page, reloadKey]);
 
   const report = result?.report;
   const totalPages = Math.max(1, Math.ceil((result?.pagination.total ?? 0) / pageSize));
@@ -280,11 +281,18 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
         )}
 
         {loading && !result ? (
-          <div className="skeleton-list" aria-label="Loading asset inventory">
+          <div className="skeleton-list" role="status" aria-label="Loading asset inventory" aria-busy="true">
             <div className="skeleton-row" />
             <div className="skeleton-row" />
             <div className="skeleton-row" />
             <div className="skeleton-row" />
+          </div>
+        ) : error && !result ? (
+          <div className="empty-row" role="alert">
+            <span>Asset inventory could not be loaded.</span>
+            <button type="button" className="text-button" onClick={() => setReloadKey((value) => value + 1)}>
+              Retry
+            </button>
           </div>
         ) : result && result.assets.length > 0 ? (
           <div className="table-scroll">
@@ -547,6 +555,45 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
                 <dt>Discovery methods</dt>
                 <dd>{selectedAsset.discoveryMethods.length > 0 ? selectedAsset.discoveryMethods.join(", ") : "Unavailable"}</dd>
               </div>
+              {(selectedAsset.requestMethod || selectedAsset.resourceType || selectedAsset.initiatorType ||
+                selectedAsset.httpStatus !== null || selectedAsset.browserStatus !== null || selectedAsset.retryCount > 0) && (
+                <div>
+                  <dt>Request diagnostics</dt>
+                  <dd>
+                    {[selectedAsset.requestMethod, selectedAsset.resourceType, selectedAsset.initiatorType]
+                      .filter(Boolean).join(" · ") || "Request metadata unavailable"}
+                    {" · "}HTTP {selectedAsset.httpStatus ?? "—"}
+                    {" · "}Browser {selectedAsset.browserStatus ?? "—"}
+                    {" · "}Retries {selectedAsset.retryCount}
+                  </dd>
+                </div>
+              )}
+              {selectedAsset.browserMimeType && (
+                <div>
+                  <dt>Browser MIME</dt>
+                  <dd>{selectedAsset.browserMimeType}</dd>
+                </div>
+              )}
+              {selectedAsset.sourceStylesheets.length > 0 && (
+                <div>
+                  <dt>Source stylesheets</dt>
+                  <dd>
+                    <ul className="plain-list">
+                      {selectedAsset.sourceStylesheets.map((url) => <li key={url} className="mono-wrap">{url}</li>)}
+                    </ul>
+                  </dd>
+                </div>
+              )}
+              {selectedAsset.originalReferences.length > 0 && (
+                <div>
+                  <dt>Original references</dt>
+                  <dd>
+                    <ul className="plain-list">
+                      {selectedAsset.originalReferences.map((reference) => <li key={reference} className="mono-wrap">{reference}</li>)}
+                    </ul>
+                  </dd>
+                </div>
+              )}
               {selectedAsset.errorMessage && (
                 <div>
                   <dt>Error</dt>

@@ -1,43 +1,35 @@
 # Testing Strategy
 
-## Available checks
+## Commands
 
-- `npm.cmd test`: configured API test suite (`apps/api/test/**/*.test.ts`).
-- `npm.cmd run typecheck`: shared, API, and web TypeScript checks.
-- `npm.cmd run build`: shared package, API, and web production build.
-- `npm.cmd run lint`: API and web lint scripts; run when changing related code.
+Run from the repository root:
 
-## Current verified baseline
+```powershell
+npm.cmd test
+npm.cmd run test -w apps/web
+npm.cmd run typecheck
+npm.cmd run build
+npm.cmd run lint
+git diff --check
+```
 
-Audit run on 2026-12-03:
+The root `test` script runs the API suite only; web tests must be invoked separately. The current `lint` scripts run TypeScript project checks and are not ESLint rulesets.
 
-- API tests: 21 passed, 0 failed.
-- Workspace typecheck: passed.
-- Root build: passed for shared, API, and web.
+## Automated coverage
 
-The API suite covers project/URL validation, crawl-result persistence, asset registration/reporting, API filtering/pagination, selected asset normalization and image metadata, byte limits, resource discovery helpers, archive manifest/rewriting, analysis, reconstruction/Studio, validation, AI defaults, and platform features.
+The API suite (`apps/api/test/health.test.ts`) covers project and crawl lifecycle, URL validation, persistence, asset registration/reporting/filtering/pagination/statuses, resource discovery helpers, bounded downloads, archive manifests and rewriting, analysis, reconstruction/Studio, validation, AI defaults/opt-in, and platform features. Security regressions include blocked IP and mixed DNS answers, validated-address connection pinning, redirect validation and hop limits, request timeouts, byte limits, and cancellation behavior. Controlled HTTP fixtures verify retry recovery from 429, connection-reset, and 503 responses for GET (without retrying POST or permanent 404), final redirect URL preservation, CSSOM source-relative resolution and provenance, and explicit telemetry-vs-failure status handling.
 
-## Coverage gaps
+The web Vitest suite uses jsdom for Modal keyboard/focus/backdrop behavior, Toast lifecycle/accessibility, skeleton states, asset inventory filtering/sorting/pagination/metadata and safe preview behavior. It also exercises loading, empty, and error states through component/integration tests. These are component-level tests, not browser end-to-end coverage.
 
-- No React component/unit test suite.
-- No browser E2E suite for project tabs, asset filters/list states, responsive navigation, or Studio.
-- No controlled local website integration test exercising the complete Playwright discovery/download/cancellation pipeline.
-- No visual regression coverage.
-- Interaction-discovery tests cover candidate classification and helper merging, not actual browser interactions/lazy loading.
-- Redirect revalidation, DNS behavior, concurrent crawl limits, download cancellation, and duplicate-content storage behavior lack focused regression tests.
-- Manual audit inspection verified the empty asset state and checked 375px/1280px document width; it did not verify a populated asset list or the full workflow checklist.
+At the end of Phase 10, the recorded results were API 26/26 and web 21/21 passing; workspace typecheck, production build, lint scripts, and `git diff --check` passed. These are the latest recorded results, not a claim that the commands were re-run during the documentation-only Phase 11 changes.
 
-## Required regression checklist
+## Gaps and verification status
 
-Before declaring the master prompt complete, verify:
+- There is no full browser E2E suite or visual regression suite for the complete application workflow and responsive layouts.
+- Tests do not establish security isolation equivalent to a hardened sandbox for third-party JavaScript.
+- The complete crawl pipeline against a controlled local website, including real lazy-loaded resource discovery and browser cancellation under varied network failures, is not fully covered end-to-end.
+- UI component tests do not replace manual screen-reader, contrast, keyboard, tablet, or mobile verification. No manual browser testing is claimed.
+- AI provider connectivity requires external credentials/configuration and is not established by default-configuration tests.
+- `npm.cmd audit --omit=dev` reported zero advisories at the Phase 10 verification point. A full audit reported six advisories in the development/test dependency chain (3 moderate, 1 high, 2 critical); they remain a known dependency risk and were not resolved as part of these phases.
 
-1. Project create/list/detail/delete and project import/export.
-2. Crawl configuration, start, progress, cancellation, page/error persistence, and archive download.
-3. Asset list/report/filter/sort/detail/previews, source-page relationships, and manifest consistency using a controlled local fixture.
-4. HTML/CSS/JS/network discovery, lazy loading, safe interaction limits, failures, retries, byte caps, and cancellation.
-5. Analysis, reconstruction, Studio file save/checkpoint/restore/build/validation/local Git.
-6. AI status and opt-in behavior with and without a configured provider; do not claim external provider connectivity without credentials/configuration.
-7. Desktop, tablet, and mobile layouts with keyboard and screen-reader labels.
-8. URL-safety regression tests and archive path/partial-failure checks.
-
-Report only checks actually run and distinguish automated results from manual inspection.
+Report only checks actually run. When changing implementation, run the focused tests first, then the required repository commands and clearly distinguish automated verification from manual inspection.

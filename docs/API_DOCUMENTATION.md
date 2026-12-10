@@ -1,121 +1,80 @@
 # API Documentation
 
-## Health
+The local Fastify API defaults to `http://127.0.0.1:8787`. It has no authentication; keep it on a trusted local machine. The default CORS origin is `http://localhost:5173`. Request/response types are shared in `packages/shared`; this document summarizes implemented routes rather than promising unsupported behavior.
 
-`GET /api/health`
-
-Returns API and database status.
-
-## Projects
-
-`GET /api/projects`
-
-`POST /api/projects`
-
-```json
-{ "name": "Example", "targetUrl": "https://example.com" }
-```
-
-`GET /api/projects/:id`
-
-`DELETE /api/projects/:id`
-
-## Crawl
-
-`POST /api/projects/:id/crawl`
-
-```json
-{ "maxPages": 10, "maxDepth": 1 }
-```
-
-`GET /api/projects/:id/crawl-runs`
-
-`GET /api/crawl-runs/:id`
-
-Each page result includes `crawlError` (`null` on success); failed page records retain a sanitized reason such as a navigation timeout. Page navigation defaults to a 90-second timeout, configurable with `CRAWLER_TIMEOUT_MS`.
-
-Asset discovery combines original HTML, the settled DOM, computed and accessible stylesheet rules, JavaScript modules, browser network observations, and Performance API entries. Same-origin semantic controls are explored conservatively to reveal lazy content; discovery is bounded by scroll, interaction, time, and asset-count limits. Per-page `discoveryLimitsReached` reports when a configured limit prevented further discovery. Interaction exploration can be disabled with `CRAWLER_INTERACTION_DISCOVERY=false`; its defaults are five interactions, eight scroll steps, ten seconds total, and five seconds for interaction work.
-
-`GET /api/crawl-runs/:id/assets`
-
-Returns paginated asset records, a run-wide completeness report, and pagination metadata. Records include available source-page/discovery-method and metadata fields. Optional query parameters: `category` (`image`, `font`, `stylesheet`, `script`, `media`, `data`, `model`, `document`, `other`, `unknown`), `status` (`pending`, `downloaded`, `failed`, `skipped`, `blocked`), `limit` (default 100, maximum 250), and `offset` (default 0, maximum 1,000,000). `pagination.total` counts records matching the filters; `report` always summarizes the entire crawl. Local storage and archive paths are not returned. MIME/source-page filtering, sorting, asset detail routes, and download retry routes are not implemented.
-
-`POST /api/crawl-runs/:id/cancel`
-
-`GET /api/crawl-runs/:id/archive.zip`
-
-Downloads a ZIP with the settled browser DOM where available (original HTML source as fallback), pages at their original URL paths, rewritten links for captured pages/assets, screenshots, and a `manifest.json`. The manifest includes the crawl's asset inventory, per-asset download status, file path, SHA-256, discovery methods, and an aggregate completeness report; failed or unavailable assets remain listed with their error reason. The ZIP has no Scrawler landing page: the crawl's starting page is stored as root `index.html`, including when it redirected; other page paths are preserved. Asset requests are streamed to disk with configurable defaults of 500 assets per page, 100 MiB per file, 1 GiB total per crawl, a 5-minute per-resource timeout, and two retries (`CRAWLER_MAX_ASSETS_PER_PAGE`, `CRAWLER_MAX_ASSET_BYTES`, `CRAWLER_MAX_TOTAL_ASSET_BYTES`, `CRAWLER_RESOURCE_TIMEOUT_MS`, and `CRAWLER_ASSET_RETRIES`). ZIP generation streams files to the response, avoiding buffering the full archive in memory. The dashboard streams directly to a user-selected file in browsers with File System Access API support and uses a normal browser download elsewhere. Text resources above 50 MiB are not recursively scanned or rewritten. Crawls wait for common loading indicators for up to 15 seconds before capturing the page; entrance/loading animations are therefore captured after completion rather than replayed. Serve the extracted folder over HTTP (for example `python -m http.server 8000`) rather than opening it through `file://` so JavaScript modules can run. Runtime APIs and framework-specific server-rendered route data may still prevent a fully offline mirror. The crawl must be terminal.
-
-## Analysis
-
-`POST /api/crawl-runs/:id/analyze`
-
-Generates an evidence-backed report for a completed crawl run.
-
-`GET /api/crawl-runs/:id/analysis`
-
-## Reconstruction
-
-`POST /api/crawl-runs/:id/reconstruct`
-
-Requires a completed crawl and existing analysis report. Returns a reconstruction run immediately and builds asynchronously.
-
-`GET /api/crawl-runs/:id/reconstructions`
-
-## Reconstruction Studio
-
-`GET /api/reconstructions/:reconstructionId/files`
-
-`GET /api/reconstructions/:reconstructionId/file?path=src/App.tsx`
-
-`PUT /api/reconstructions/:reconstructionId/file`
-
-`POST /api/reconstructions/:reconstructionId/build`
-
-`GET /api/reconstructions/:reconstructionId/checkpoints`
-
-`POST /api/reconstructions/:reconstructionId/checkpoints`
-
-`POST /api/reconstructions/:reconstructionId/checkpoints/:checkpointId/restore`
-
-Studio file operations are restricted to text source files inside the reconstruction output and reject path traversal.
-
-## Validation
-
-`POST /api/reconstructions/:reconstructionId/validate`
-
-Runs a real reconstruction build plus static HTML/source checks and creates a persisted validation run.
-
-`GET /api/reconstructions/:reconstructionId/validations`
-
-The score is a local heuristic: 100 minus 20 per error, 8 per warning, and 3 per info. It is not a guarantee of WCAG compliance or visual parity.
-
-## AI
-
-`GET /api/ai/status`
-
-`GET /api/ai/tasks?projectId=...`
-
-`POST /api/ai/tasks`
-
-AI task creation requires explicit `sharingEnabled: true`, 10–4000 character prompt, configured provider, and remaining token budget. API keys remain server-side environment configuration.
-
-## Platform
-
-`GET /api/status`
-
-`GET /api/notifications`
-
-`POST /api/notifications/:id/read`
-
-`GET /api/search?q=...`
-
-`GET /api/projects/:id/export`
-
-`POST /api/projects/import`
-
-Error responses use:
+Errors use a JSON envelope:
 
 ```json
 { "error": { "code": "ERROR_CODE", "message": "Human-readable message" } }
 ```
+
+## Health and platform
+
+- `GET /api/health` — API and database health.
+- `GET /api/status` — persisted platform status.
+- `GET /api/platform/auth` — reports the local platform's auth capability/status; it does not implement user authentication.
+- `GET /api/notifications` — notifications.
+- `POST /api/notifications/:id/read` — mark a notification as read.
+- `GET /api/search?q=...` — search indexed project/crawl data.
+
+## Projects
+
+- `GET /api/projects` — project list with summary.
+- `POST /api/projects` — create a project, e.g. `{ "name": "Example", "targetUrl": "https://example.com" }`.
+- `GET /api/projects/:id` — project detail.
+- `DELETE /api/projects/:id` — delete a project.
+- `GET /api/projects/:id/export` — export project data.
+- `GET /api/projects/:id/backup` — download a project backup.
+- `POST /api/projects/import` — import a project export.
+
+## Crawl and assets
+
+- `POST /api/projects/:id/crawl` — start a crawl. Body accepts `maxPages` and `maxDepth`; defaults are 10 pages and depth 1, bounded by server configuration.
+- `GET /api/projects/:id/crawl-runs` — list project runs.
+- `GET /api/crawl-runs/:id` — get run state and progress.
+- `POST /api/crawl-runs/:id/cancel` — request cancellation.
+- `GET /api/crawl-runs/:id/assets` — paginated asset records; returns pagination metadata and a whole-run report. Query parameters: `category`, `status`, `mime`, `sourcePage`, `sortBy`, `sortDir`, `limit`, and `offset`. Supported sort fields are `discoveredAt`, `filename`, `category`, `status`, `sizeBytes`, and `mimeType`; `sortDir` is `asc` or `desc`.
+- `GET /api/crawl-runs/:id/assets/:assetId/content` — safe asset content delivery for supported previews.
+- `GET /api/crawl-runs/:id/archive.zip` — stream a ZIP for a terminal crawl.
+
+Asset categories include `image`, `font`, `stylesheet`, `script`, `media`, `data`, `model`, `document`, `other`, and `unknown`. Asset states include `pending`, `downloaded`, `failed`, `skipped`, and `blocked`. `limit` defaults to 100 and is capped at 250; `offset` defaults to 0 and is capped at 1,000,000. Category/status/sort values are validated and invalid values return a client error. `pagination.total` reflects filtered records; `report` describes the full run. Internal storage paths are not returned.
+
+Asset responses include the original `url`, redirect-resolved `finalUrl`, browser and download status/MIME metadata, request method/type/initiator, retry count, and source pages. CSS-discovered assets also include `sourceStylesheets` and the original relative `originalReferences`; duplicate references retain all provenance. The exact `/cdn-cgi/rum` telemetry endpoint is marked `skipped` with `NON_ASSET_TELEMETRY`, and its POST is not forwarded as an asset download.
+
+The crawler combines original HTML, settled DOM, stylesheet and computed-rule inspection, JavaScript module references, network observations, and Performance entries. CSSOM rules resolve relative references against their declaring stylesheet, including recursively accessible imports; inline CSS resolves against the document base. Same-origin semantic interaction/scroll discovery is bounded (defaults: five interactions, eight scroll steps, ten seconds total exploration, and five seconds per interaction); set `CRAWLER_INTERACTION_DISCOVERY=false` to disable interaction discovery. Page navigation defaults to 90 seconds (`CRAWLER_TIMEOUT_MS`).
+
+Downloads enforce redirect, timeout, per-file and total byte, asset-count, retry, and cancellation limits. Defaults include 500 assets per page, 100 MiB per file, 1 GiB per crawl, 5 minutes per resource, and two retries. The archive contains captured pages/assets and a manifest with asset outcomes/completeness. The crawl's starting page is stored as root `index.html`; the crawl must be terminal before archive generation. The result is a best-effort offline copy, not guaranteed full site parity: runtime APIs and server-rendered route data may be unavailable. Serve extracted output over HTTP rather than `file://` when testing module-based pages.
+
+## Analysis and reconstruction
+
+- `POST /api/crawl-runs/:id/analyze` — create an evidence-based analysis for a completed run.
+- `GET /api/crawl-runs/:id/analysis` — retrieve analysis.
+- `POST /api/crawl-runs/:id/reconstruct` — begin reconstruction from a completed crawl with analysis; returns a run while work proceeds asynchronously.
+- `GET /api/crawl-runs/:id/reconstructions` — list reconstruction runs.
+
+## Reconstruction Studio
+
+- `GET /api/reconstructions/:reconstructionId/files` — list source files.
+- `GET /api/reconstructions/:reconstructionId/file?path=src/App.tsx` — read a file.
+- `PUT /api/reconstructions/:reconstructionId/file` — write an allowed text source file.
+- `POST /api/reconstructions/:reconstructionId/build` — run the reconstruction build.
+- `GET /api/reconstructions/:reconstructionId/checkpoints` — list checkpoints.
+- `POST /api/reconstructions/:reconstructionId/checkpoints` — create a checkpoint.
+- `POST /api/reconstructions/:reconstructionId/checkpoints/:checkpointId/restore` — restore a checkpoint.
+- `POST /api/reconstructions/:reconstructionId/validate` — run build/static checks and persist a validation result.
+- `GET /api/reconstructions/:reconstructionId/validations` — list validation results.
+- `GET /api/reconstructions/:reconstructionId/git/status` — get local Git status.
+- `POST /api/reconstructions/:reconstructionId/git/init` — initialize local Git for the reconstruction.
+- `GET /api/reconstructions/:reconstructionId/preview` and `GET /api/reconstructions/:reconstructionId/preview-file/*` — serve generated reconstruction preview files.
+
+Studio operations reject traversal and confine file access to permitted text files within the output directory. Validation score is a local heuristic (100 minus 20 per error, 8 per warning, and 3 per info); it is not WCAG certification or a visual-parity guarantee.
+
+## AI
+
+- `GET /api/ai/status?projectId=...` — provider/task status.
+- `GET /api/ai/tasks?projectId=...` — list tasks, optionally by project.
+- `POST /api/ai/tasks` — create an AI task only with explicit `sharingEnabled: true`, a 10–4000 character prompt, configured provider, and remaining token budget. Credentials are environment-only and stay server-side. The provider is disabled unless configured.
+
+## Configuration and status
+
+Key environment variables include `HOST`, `PORT`, `CORS_ORIGIN`, `DATABASE_PATH`, `ARTIFACTS_PATH`, `LOG_LEVEL`, `CRAWLER_MAX_PAGES`, `CRAWLER_TIMEOUT_MS`, `CRAWLER_SETTLE_DELAY_MS`, resource/asset limit variables, `CRAWLER_INTERACTION_DISCOVERY`, and `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_PROJECT_BUDGET_TOKENS`. Defaults and numeric bounds are defined in `apps/api/src/config.ts`; see [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) and [SECURITY_MODEL.md](./SECURITY_MODEL.md).

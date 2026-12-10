@@ -68,8 +68,8 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   const [activeReconstructionId, setActiveReconstructionId] = useState<string | null>(null);
   const [reconstructionFiles, setReconstructionFiles] = useState<Record<string, StudioFile[]>>({});
 
-  const [maxPages] = useState(100);
-  const [maxDepth] = useState(5);
+  const [maxPages, setMaxPages] = useState(10);
+  const [maxDepth, setMaxDepth] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [downloadingArchive, setDownloadingArchive] = useState(false);
@@ -152,11 +152,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     if (!id) return;
     setError("");
     try {
-      const newRun = await startCrawl(id, maxPages, maxDepth, {
-        profile: "deep",
-        allowSubdomains: true,
-        playwrightMode: "all"
-      });
+      const newRun = await startCrawl(id, maxPages, maxDepth);
       pushToast("Crawl started.", "success");
       await refresh(newRun.id);
       setTab("crawl");
@@ -241,8 +237,8 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     try {
       const files = await getStudioFiles(reconstructionId);
       setReconstructionFiles((prev) => ({ ...prev, [reconstructionId]: files }));
-    } catch {
-      // Ignore if files are not yet readable
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not load reconstruction files");
     }
   }
 
@@ -254,7 +250,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   if (loading && !project) {
     return (
       <div className="page">
-        <div className="panel">
+        <div className="panel" role="status" aria-label="Loading project" aria-busy="true">
           <div className="skeleton-wide" style={{ height: "48px", width: "200px" }} />
           <div className="skeleton-wide" style={{ height: "32px", width: "320px", marginTop: "12px" }} />
           <div className="skeleton-wide" style={{ height: "20px", width: "100%", marginTop: "8px" }} />
@@ -263,7 +259,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
     );
   }
   if (!project) {
-    return <div className="page"><div className="notice error">{error || "Project not found"}</div></div>;
+    return <div className="page"><div className="notice error" role="alert">{error || "Project not found"}</div></div>;
   }
 
   const completedReconstructions = reconstructions.filter((r) => r.status === "completed");
@@ -288,8 +284,24 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
             type="button"
             role="tab"
             aria-selected={activeTab === tab.id}
+            aria-controls="project-tab-content"
+            tabIndex={activeTab === tab.id ? 0 : -1}
             className={activeTab === tab.id ? "underline-tab active" : "underline-tab"}
             onClick={() => setTab(tab.id)}
+            onKeyDown={(event) => {
+              const currentIndex = PROJECT_TABS.findIndex((item) => item.id === activeTab);
+              const nextIndex = event.key === "ArrowRight"
+                ? (currentIndex + 1) % PROJECT_TABS.length
+                : event.key === "ArrowLeft"
+                  ? (currentIndex - 1 + PROJECT_TABS.length) % PROJECT_TABS.length
+                  : -1;
+              if (nextIndex < 0) return;
+              event.preventDefault();
+              const nextTab = PROJECT_TABS[nextIndex];
+              setTab(nextTab.id);
+              document.getElementById(`project-tab-${nextTab.id}`)?.focus();
+            }}
+            id={`project-tab-${tab.id}`}
           >
             {tab.label}
           </button>
@@ -298,6 +310,12 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
 
       {error && <div className="notice error tab-error" role="alert">{error}</div>}
 
+      <div
+        id="project-tab-content"
+        role="tabpanel"
+        aria-labelledby={`project-tab-${activeTab}`}
+        tabIndex={0}
+      >
       {activeTab === "overview" && (
         <div className="stack-lg">
           <section className="metrics" aria-label="Project summary">
@@ -332,7 +350,14 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
               </div>
             </div>
             <div className="crawl-controls">
-              <small className="muted-note">Full deep crawl with browser-rendered pages and main-domain assets.</small>
+              <label>
+                <span>Maximum pages</span>
+                <input type="number" min={1} max={25} value={maxPages} onChange={(event) => setMaxPages(Number(event.target.value))} />
+              </label>
+              <label>
+                <span>Maximum depth</span>
+                <input type="number" min={0} max={3} value={maxDepth} onChange={(event) => setMaxDepth(Number(event.target.value))} />
+              </label>
               <button
                 type="button"
                 className="primary-button"
@@ -351,7 +376,14 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
         <div className="stack-lg">
           <section className="panel form-panel">
             <div className="crawl-controls crawl-controls-inline">
-              <small className="muted-note">Full deep crawl with browser-rendered pages and main-domain assets.</small>
+              <label>
+                <span>Maximum pages</span>
+                <input type="number" min={1} max={25} value={maxPages} onChange={(event) => setMaxPages(Number(event.target.value))} />
+              </label>
+              <label>
+                <span>Maximum depth</span>
+                <input type="number" min={0} max={3} value={maxDepth} onChange={(event) => setMaxDepth(Number(event.target.value))} />
+              </label>
               <button
                 type="button"
                 className="primary-button"
@@ -698,6 +730,7 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
           </div>
         )
       )}
+      </div>
     </div>
   );
 }

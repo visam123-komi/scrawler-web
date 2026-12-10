@@ -21,18 +21,26 @@ Asset rows use a stable ID and include canonical/final URL, category/MIME, respo
 5. Page and asset results are persisted, including failed/skipped/blocked outcomes and discovery-limit details.
 6. `GET /api/crawl-runs/:id/assets` returns a page of asset summaries, a run-wide report, and filtered pagination metadata.
 7. `GET /api/crawl-runs/:id/archive.zip` streams a ZIP with URL-shaped pages/assets, rewritten known local references, screenshots, README, and a manifest. A crawl's depth-zero page is written to the root `index.html`.
+8. `GET /api/crawl-runs/:id/structure` builds a bounded inventory from actual saved pages, downloaded assets, and screenshots; it supports search and pagination.
+9. The page-preview route rewrites known HTML/CSS references to same-run preview endpoints. Completed page HTML may be cached with bounded memory and ETags. CSP and iframe sandboxing disable page scripts and limit resource loads to run-owned captured content.
+10. The formatting API materializes a temporary local-reference tree, invokes Prettier in preview or apply mode, and optionally writes a separate complete copy beneath `artifacts/formatted/:runId`. Unsupported/binary files are preserved unchanged, symlinks are not followed, and source crawl files are not modified. The separate tree can be exported as a ZIP.
+
+Project deletion is guarded while crawl/reconstruction work is active. SQLite cascades related rows; only known project-owned files and run-owned output directories are eligible for post-delete cleanup, and cleanup warnings are returned rather than silently ignored.
 
 ## Current asset API
 
 - `GET /api/crawl-runs/:id/assets`: pagination plus optional category/status filters; report covers the whole run. Local storage and archive paths are omitted from API results.
 - `GET /api/crawl-runs/:id/archive.zip`: terminal crawl export; rejects pending/running runs.
+- `GET /api/crawl-runs/:id/structure`: searchable/paginated actual crawl file inventory.
+- `GET /api/crawl-runs/:id/preview-pages/:pageId` and preview resource routes: isolated, script-disabled preview of captured content.
+- `POST /api/crawl-runs/:id/format` and `GET /api/crawl-runs/:id/formatted.zip`: preview or apply Prettier formatting into a separate copy.
 
 Other APIs cover health, projects, crawl lifecycle/results, analysis, reconstruction, Studio, validation, AI tasks, platform status, notifications, and project import/export. See [API_DOCUMENTATION.md](./API_DOCUMENTATION.md).
 
 ## Current UI shape
 
-The React router provides Overview, Projects, project creation/detail, History, Activity placeholder, and AI settings. The project detail still composes crawl, inline asset inventory, analysis, reconstruction, and Studio sections on one page; it does not yet have the specified project tabs or redesigned application shell.
+The React router provides Overview, Projects, project creation/detail, History, Activity placeholder, and AI settings. Project detail uses workflow tabs including Assets and Structure; Structure contains the searchable file tree, responsive isolated preview, and separate-copy formatter. The preview intentionally omits JavaScript behavior.
 
 ## Security boundaries
 
-The API binds to loopback by default. URL checks restrict targets to HTTP(S), reject credentials and private-network resolutions, and the browser context routes requests through public-URL validation. Resource downloads manually revalidate redirects. Native robots/sitemap fetch redirect handling and DNS-to-connection rebinding remain limitations; see [SECURITY_MODEL.md](./SECURITY_MODEL.md).
+The API binds to loopback by default. URL checks restrict targets to HTTP(S), reject credentials and private-network resolutions, and the browser context routes requests through public-URL validation. Resource downloads manually revalidate redirects. Preview and formatter paths are confined to managed artifact locations, with symlink components rejected. Native robots/sitemap fetch redirect handling and DNS-to-connection rebinding remain limitations; see [SECURITY_MODEL.md](./SECURITY_MODEL.md).

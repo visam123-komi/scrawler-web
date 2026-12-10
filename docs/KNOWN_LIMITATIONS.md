@@ -15,12 +15,13 @@
 
 ## UI and workflow
 
-- The inventory is an inline panel for a selected crawl run, not the required Project Detail Assets tab/page.
-- Asset list filtering is limited to category and download status. Sorting, MIME/source-page filters, expandable rows, a detail drawer, and safe image/media previews are not implemented.
-- The current summary omits individual failed/skipped/blocked/pending counts and does not explain exploration coverage or missing metadata.
-- The full graphite-monochrome redesign is incomplete: blue/purple accents, a decorative logo icon, global search, legacy navigation, and unsupported topbar controls remain. Project detail still stacks features instead of using the specified tabs.
-- The Studio remains a functional text-area editor, not the requested full IDE workspace; the right panel disappears at narrower widths instead of becoming collapsible.
-- Activity is an explicit placeholder. Some shell actions (workspace picker, account menu, and “Live”) do not perform a useful action.
+- The Structure tab inventories persisted page snapshots, downloaded assets, and screenshots; it is not a view of uncaptured server files or a complete remote filesystem.
+- Captured-page previews are read-only and disable JavaScript, form submission, network connections, and uncaptured resources. Sites that require client-side execution, authentication, browser storage, or APIs will not behave as they do on the live site.
+- Structure searches and inventory are paginated; a very large crawl may require loading additional pages to browse its full tree.
+- Formatting supports Prettier parsers for common HTML, CSS, JS/TS, JSON, SVG, and XML formats. Unsupported, binary, oversized, malformed, and configured minified vendor files are reported as skipped or failed and remain unmodified. Apply creates an independent copy and preserves other files; it does not guarantee that the copied site is deployable or behaviorally equivalent.
+- Preview caching and ETags reduce repeated processing for completed pages, but no controlled before/after latency benchmark has been run. Browser-based performance and responsive visual verification remain outstanding.
+- Full browser E2E and visual regression coverage are not implemented. Accessibility/keyboard, contrast, tablet/mobile behavior, and complete user workflows need manual verification.
+- The Studio is a reconstruction source editor, not a full IDE. Activity remains a disclosed placeholder.
 
 ## Security and deployment
 

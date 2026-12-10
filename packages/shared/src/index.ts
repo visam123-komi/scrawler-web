@@ -128,6 +128,27 @@ export interface CrawlAssetReport {
   byCategory: Record<AssetCategory, number>;
 }
 
+export interface CrawlStructureFile {
+  path: string;
+  name: string;
+  kind: "page" | "asset" | "screenshot";
+  mimeType: string;
+  sizeBytes: number;
+  sourceUrl: string;
+  pageId?: string;
+  assetId?: string;
+  downloadStatus?: AssetDownloadStatus;
+}
+
+export interface CrawlStructureResponse {
+  runId: string;
+  files: CrawlStructureFile[];
+  pages: Array<{ id: string; url: string; title: string; depth: number }>;
+  pagination: { offset: number; limit: number; total: number };
+  fileCount: number;
+  totalBytes: number;
+}
+
 export type CrawlAssetSummary = Omit<CrawlAsset, "archivePath" | "storagePath">;
 
 export type CrawlAssetSortField = "discoveredAt" | "filename" | "category" | "status" | "sizeBytes" | "mimeType";

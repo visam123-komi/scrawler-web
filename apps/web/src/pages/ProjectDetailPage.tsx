@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
-import { ChevronDown, ChevronRight, Download, Globe2, Play, Square, Wrench } from "lucide-react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ChevronDown, ChevronRight, Download, Globe2, Play, Square, Trash2, Wrench } from "lucide-react";
 import type {
   AnalysisReport,
   CrawledPage,
@@ -11,6 +11,7 @@ import type {
 } from "@extractor/shared";
 import {
   cancelCrawl,
+  deleteProject,
   fetchCrawlArchive,
   generateAnalysis,
   getAnalysis,
@@ -25,14 +26,17 @@ import {
 import { AssetInventoryPanel, formatAssetBytes } from "../components/AssetInventoryPanel";
 import { Skeleton } from "../components/Skeleton";
 import { StudioWorkspace } from "../components/StudioWorkspace";
+import { StructureExplorer } from "../components/StructureExplorer";
+import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 
-type ProjectTab = "overview" | "crawl" | "assets" | "analysis" | "reconstruction" | "studio";
+type ProjectTab = "overview" | "crawl" | "assets" | "structure" | "analysis" | "reconstruction" | "studio";
 
 const PROJECT_TABS: Array<{ id: ProjectTab; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "crawl", label: "Crawl" },
   { id: "assets", label: "Assets" },
+  { id: "structure", label: "Structure" },
   { id: "analysis", label: "Analysis" },
   { id: "reconstruction", label: "Reconstruction" },
   { id: "studio", label: "Studio" }
@@ -55,6 +59,7 @@ interface ProjectDetailPageProps {
 
 export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const { pushToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab") as ProjectTab | null;
@@ -75,6 +80,8 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
   const [downloadingArchive, setDownloadingArchive] = useState(false);
   const [expandedPages, setExpandedPages] = useState<Record<string, boolean>>({});
   const [evidenceFilter, setEvidenceFilter] = useState<"all" | "observed" | "inferred">("all");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
 
   function setTab(tab: ProjectTab) {
     setSearchParams({ tab });
@@ -170,6 +177,27 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
       await refresh(selected.run.id);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not cancel crawl");
+    }
+  }
+
+  async function handleDeleteProject() {
+    if (!id || !project || deletingProject) return;
+    setDeletingProject(true);
+    setError("");
+    try {
+      const result = await deleteProject(id);
+      setConfirmDelete(false);
+      if (result.cleanupWarnings.length > 0) {
+        pushToast(`Project deleted. ${result.cleanupWarnings.join(" ")}`, "info");
+      } else {
+        pushToast(`Deleted "${project.name}"`, "success");
+      }
+      onProjectLoaded(null);
+      navigate("/projects", { replace: true });
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not delete project");
+    } finally {
+      setDeletingProject(false);
     }
   }
 
@@ -274,7 +302,12 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
           <h1>{project.name}</h1>
           <p className="project-target-url mono">{project.targetUrl}</p>
         </div>
-        <span className={`status ${project.status}`}>{project.status}</span>
+        <div className="project-detail-actions">
+          <span className={`status ${project.status}`}>{project.status}</span>
+          <button type="button" className="secondary-button danger-outline" onClick={() => setConfirmDelete(true)}>
+            <Trash2 size={15} /> Delete project
+          </button>
+        </div>
       </div>
 
       <nav className="underline-tabs" aria-label="Project sections" role="tablist">
@@ -523,6 +556,20 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
         )
       )}
 
+      {activeTab === "structure" && (
+        selected ? (
+          <StructureExplorer
+            key={selected.run.id}
+            runId={selected.run.id}
+            runStatus={selected.run.status}
+            reconstructionId={activeReconstruction?.id}
+            onOpenInStudio={() => activeReconstruction && openInStudio(activeReconstruction.id)}
+          />
+        ) : (
+          <div className="panel empty-row">Complete or select a crawl run to browse its captured project files.</div>
+        )
+      )}
+
       {activeTab === "analysis" && (
         <div className="stack-lg">
           <div className="panel panel-heading">
@@ -731,6 +778,23 @@ export function ProjectDetailPage({ onProjectLoaded }: ProjectDetailPageProps) {
         )
       )}
       </div>
+
+      <Modal open={confirmDelete} title="Delete project" onClose={() => !deletingProject && setConfirmDelete(false)}>
+        <div className="stack-md">
+          <p>
+            Delete <strong>{project.name}</strong>, its crawl history, assets, analysis records, and local reconstruction files?
+            This cannot be undone.
+          </p>
+          <div className="form-actions">
+            <button type="button" className="secondary-button" disabled={deletingProject} onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+            <button type="button" className="primary-button danger-solid" disabled={deletingProject} onClick={() => void handleDeleteProject()}>
+              {deletingProject ? "Deleting…" : "Delete project"}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

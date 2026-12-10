@@ -75,6 +75,14 @@ function assetArchivePath(url: string): string {
   return urlArchivePath(url, `assets/${safeSegment(parsed.host)}`, false);
 }
 
+export function crawlPageArchivePath(url: string): string {
+  return pageArchivePath(url);
+}
+
+export function crawlAssetArchivePath(url: string): string {
+  return assetArchivePath(url);
+}
+
 function normalizedUrl(input: string, baseUrl: string): string | null {
   try {
     const url = new URL(input, baseUrl);
@@ -188,6 +196,7 @@ function rewriteReference(
       return "";
     }
   })();
+  if (target.startsWith("/")) return `${target}${fragment}`;
   return `${encodeArchivePath(relativeArchivePath(fromPath, target))}${fragment}`;
 }
 
@@ -204,7 +213,8 @@ function rewriteKnownAssetPaths(
       ? [`${parsed.pathname}${parsed.search}`, parsed.toString()]
       : [parsed.toString()];
     for (const reference of references) {
-      const replacement = `/${encodeArchivePath(assetPaths.get(assetUrl)!)}`;
+      const target = assetPaths.get(assetUrl)!;
+      const replacement = target.startsWith("/") ? target : `/${encodeArchivePath(target)}`;
       replacements.set(reference, replacement);
       const escapedReference = reference.replace(/\//g, "\\/");
       if (escapedReference !== reference) replacements.set(escapedReference, replacement.replace(/\//g, "\\/"));
@@ -359,6 +369,50 @@ function rewriteHtml(
   };
   rewriteNode(document);
   return serialize(document);
+}
+
+export function rewriteCrawlPreviewHtml(
+  html: string,
+  pageUrl: string,
+  pagePath: string,
+  pagePaths: Map<string, string>,
+  assetPaths: Map<string, string>
+): string {
+  return rewriteHtml(html, pageUrl, pagePath, pagePaths, assetPaths);
+}
+
+export function rewriteCrawlPreviewCss(css: string, stylesheetUrl: string, assetPaths: Map<string, string>): string {
+  return rewriteCss(css, stylesheetUrl, "", new Map(), assetPaths);
+}
+
+export async function rewriteCrawlPreviewJavaScript(
+  source: string,
+  scriptUrl: string,
+  assetPaths: Map<string, string>
+): Promise<string> {
+  return rewriteJavaScriptModules(source, scriptUrl, "", assetPaths);
+}
+
+export async function createDirectoryArchive(directory: string): Promise<Readable> {
+  const root = await fs.promises.realpath(path.resolve(directory));
+  const files = new Map<string, ArchiveEntry>();
+  const visit = async (current: string): Promise<void> => {
+    const entries = await fs.promises.readdir(current, { withFileTypes: true });
+    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+      if (entry.isSymbolicLink()) continue;
+      const absolute = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await visit(absolute);
+      } else if (entry.isFile()) {
+        const realPath = await fs.promises.realpath(absolute);
+        if (realPath !== root && !realPath.startsWith(`${root}${path.sep}`)) continue;
+        const archivePath = path.relative(root, absolute).split(path.sep).join("/");
+        files.set(archivePath, { filePath: realPath });
+      }
+    }
+  };
+  await visit(root);
+  return createZipStream(files);
 }
 
 export async function createCrawlArchive(

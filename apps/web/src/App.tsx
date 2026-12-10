@@ -324,10 +324,15 @@ function Projects() {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await deleteProject(pendingDelete.id);
-      pushToast(`Deleted "${pendingDelete.name}"`, "success");
+      const result = await deleteProject(pendingDelete.id);
       setPendingDelete(null);
-      await refresh();
+      setProjects((current) => current.filter((project) => project.id !== pendingDelete.id));
+      pushToast(
+        result.cleanupWarnings.length > 0
+          ? `Deleted "${pendingDelete.name}". ${result.cleanupWarnings.join(" ")}`
+          : `Deleted "${pendingDelete.name}"`,
+        result.cleanupWarnings.length > 0 ? "info" : "success"
+      );
     } catch (requestError) {
       const msg = requestError instanceof Error ? requestError.message : "Could not delete project";
       setError(msg);

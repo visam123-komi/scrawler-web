@@ -343,7 +343,7 @@ test("asset stream byte limit rejects oversized bodies before writing them", asy
   assert.equal(Buffer.concat(chunks).toString(), "123");
 });
 
-test("creates and lists a project", async () => {
+test("project creation returns the persisted record across API list and database reopen", async () => {
   const { server, directory } = createTestServer();
   const created = await server.inject({
     method: "POST",
@@ -356,6 +356,30 @@ test("creates and lists a project", async () => {
   const listed = await server.inject({ method: "GET", url: "/api/projects" });
   assert.equal(listed.statusCode, 200);
   assert.equal(listed.json().projects[0].id, project.id);
+  assert.equal(listed.json().projects[0].id, project.id);
+  assert.equal(listed.json().projects[0].name, project.name);
+
+  await server.close();
+  const reopened = new Database(path.join(directory, "test.db"));
+  assert.deepEqual(reopened.getProject(project.id), project);
+  reopened.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("project summaries read analysis from the persisted report JSON schema", async () => {
+  const { server, database, directory } = createTestServer();
+  const project = database.createProject({ name: "Analysis summary", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  const { analyzeCrawl } = await import("../src/intelligence.js");
+  database.saveAnalysisReport(analyzeCrawl(run.id, []));
+
+  const response = await server.inject({ method: "GET", url: "/api/projects" });
+  assert.equal(response.statusCode, 200);
+  const listedProject = response.json().projects.find((item: { id: string }) => item.id === project.id);
+  assert.ok(listedProject);
+  assert.ok(Array.isArray(listedProject.latestAnalysis.frameworkNames));
+  assert.equal(typeof listedProject.latestAnalysis.colorCount, "number");
+  assert.equal(typeof listedProject.latestAnalysis.evidenceCount, "number");
 
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
@@ -669,10 +693,300 @@ test("project deletion and pending crawl cancellation preserve lifecycle respons
   assert.equal(repeatedCancel.statusCode, 409);
 
   const deleted = await server.inject({ method: "DELETE", url: `/api/projects/${project.id}` });
-  assert.equal(deleted.statusCode, 204);
+  assert.equal(deleted.statusCode, 200);
+  assert.equal(deleted.json().deleted, true);
   assert.equal(database.getProject(project.id), undefined);
   await server.close();
   fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("project deletion cascades database records and removes only its owned files", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-delete-"));
+  const artifactsPath = path.join(directory, "artifacts");
+  fs.mkdirSync(artifactsPath, { recursive: true });
+  const database = new Database(path.join(directory, "test.db"));
+  const server = buildServer(database, artifactsPath);
+  const project = database.createProject({ name: "Delete me", targetUrl: "https://example.com/" });
+  const otherProject = database.createProject({ name: "Keep me", targetUrl: "https://other.example/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  database.updateCrawlRun(run.id, { status: "completed", completedAt: new Date().toISOString(), pagesCrawled: 1 });
+  const pageFile = path.join(artifactsPath, `${run.id}-page.html`);
+  const screenshotFile = path.join(artifactsPath, `${run.id}-page.png`);
+  const pageKey = crawlPageKey("https://example.com/");
+  const sourceFile = crawlSourcePath(artifactsPath, run.id, pageKey);
+  fs.writeFileSync(pageFile, "<!doctype html><title>Fixture</title>");
+  fs.writeFileSync(screenshotFile, "screenshot");
+  fs.writeFileSync(sourceFile, "<!doctype html><title>Source</title>");
+  database.addCrawledPage({
+    runId: run.id,
+    url: "https://example.com/",
+    title: "Fixture",
+    statusCode: 200,
+    crawlError: null,
+    inaccessibleStylesheets: [],
+    discoveryLimitsReached: [],
+    interactionDiscoveryRan: false,
+    interactionCount: 0,
+    depth: 0,
+    htmlBytes: 36,
+    screenshotPath: screenshotFile,
+    domSnapshotPath: pageFile,
+    stylesheetUrls: [],
+    scriptUrls: [],
+    assetUrls: [],
+    extractedCss: [],
+    downloadedAssets: 0,
+    crawledAt: new Date().toISOString()
+  });
+  const runAssetsDirectory = path.join(artifactsPath, `${run.id}-assets`);
+  const ownedAssetPath = path.join(runAssetsDirectory, "hero.png");
+  fs.mkdirSync(runAssetsDirectory, { recursive: true });
+  fs.writeFileSync(ownedAssetPath, "owned asset");
+  const asset = database.registerCrawlAsset({
+    projectId: project.id,
+    runId: run.id,
+    url: "https://example.com/hero.png",
+    canonicalUrl: "https://example.com/hero.png",
+    category: "image",
+    filename: "hero.png",
+    extension: "png",
+    sourcePage: "https://example.com/",
+    discoveryMethod: "rendered-dom"
+  });
+  database.updateCrawlAsset(asset.id, {
+    downloadStatus: "downloaded",
+    mimeType: "image/png",
+    storagePath: path.relative(artifactsPath, ownedAssetPath).split(path.sep).join("/")
+  });
+  const reconstruction = database.createReconstructionRun(run.id);
+  const reconstructionOutput = path.join(artifactsPath, "reconstructed", reconstruction.id);
+  fs.mkdirSync(reconstructionOutput, { recursive: true });
+  fs.writeFileSync(path.join(reconstructionOutput, "index.html"), "owned reconstruction");
+  database.updateReconstructionRun(reconstruction.id, { status: "completed", outputPath: reconstructionOutput });
+
+  const unrelatedFile = path.join(artifactsPath, "unrelated", "keep.txt");
+  fs.mkdirSync(path.dirname(unrelatedFile), { recursive: true });
+  fs.writeFileSync(unrelatedFile, "keep");
+  const unrelatedRun = database.createCrawlRun(otherProject.id, 1, 0);
+
+  const deleted = await server.inject({ method: "DELETE", url: `/api/projects/${project.id}` });
+  assert.equal(deleted.statusCode, 200);
+  assert.deepEqual(deleted.json().cleanupWarnings, []);
+  assert.equal(database.getProject(project.id), undefined);
+  assert.equal(database.getCrawlRun(run.id), undefined);
+  assert.equal(database.getCrawlRun(unrelatedRun.id)?.projectId, otherProject.id);
+  assert.equal(fs.existsSync(pageFile), false);
+  assert.equal(fs.existsSync(screenshotFile), false);
+  assert.equal(fs.existsSync(sourceFile), false);
+  assert.equal(fs.existsSync(runAssetsDirectory), false);
+  assert.equal(fs.existsSync(reconstructionOutput), false);
+  assert.equal(fs.readFileSync(unrelatedFile, "utf8"), "keep");
+
+  await server.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("project deletion refuses to remove data while its crawl is active", async () => {
+  const { database, server, directory } = createTestServer();
+  const project = database.createProject({ name: "Active", targetUrl: "https://example.com/" });
+  database.createCrawlRun(project.id, 1, 0);
+  const response = await server.inject({ method: "DELETE", url: `/api/projects/${project.id}` });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error.code, "PROJECT_CRAWL_ACTIVE");
+  assert.equal(database.getProject(project.id)?.name, "Active");
+  await server.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("crawl structure and isolated preview expose only captured files with rewritten local resources", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-structure-"));
+  const artifactsPath = path.join(directory, "artifacts");
+  fs.mkdirSync(artifactsPath, { recursive: true });
+  const database = new Database(path.join(directory, "test.db"));
+  const server = buildServer(database, artifactsPath);
+  const project = database.createProject({ name: "Structure fixture", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 2, 1);
+  database.updateCrawlRun(run.id, { status: "completed", completedAt: new Date().toISOString(), pagesCrawled: 1 });
+  const pageUrl = "https://example.com/";
+  const htmlPath = path.join(artifactsPath, `${run.id}-index.html`);
+  fs.writeFileSync(
+    htmlPath,
+    '<!doctype html><html><head><link rel="stylesheet" href="/css/site.css"><script src="/js/app.js"></script></head><body><img src="/images/hero.png"><a href="/about">About</a></body></html>'
+  );
+  const page = database.addCrawledPage({
+    runId: run.id,
+    url: pageUrl,
+    title: "Home",
+    statusCode: 200,
+    crawlError: null,
+    inaccessibleStylesheets: [],
+    discoveryLimitsReached: [],
+    interactionDiscoveryRan: false,
+    interactionCount: 0,
+    depth: 0,
+    htmlBytes: fs.statSync(htmlPath).size,
+    screenshotPath: null,
+    domSnapshotPath: htmlPath,
+    stylesheetUrls: ["https://example.com/css/site.css"],
+    scriptUrls: ["https://example.com/js/app.js"],
+    assetUrls: ["https://example.com/images/hero.png"],
+    extractedCss: [],
+    downloadedAssets: 3,
+    crawledAt: new Date().toISOString()
+  });
+
+  const createStoredAsset = (url: string, category: "stylesheet" | "script" | "image", mimeType: string, content: string) => {
+    const storedFile = crawlAssetPath(artifactsPath, run.id, crawlPageKey(pageUrl), url);
+    fs.mkdirSync(path.dirname(storedFile), { recursive: true });
+    fs.writeFileSync(storedFile, content);
+    const asset = database.registerCrawlAsset({
+      projectId: project.id,
+      runId: run.id,
+      url,
+      canonicalUrl: url,
+      category,
+      filename: path.basename(new URL(url).pathname),
+      extension: path.extname(new URL(url).pathname).slice(1),
+      sourcePage: pageUrl,
+      discoveryMethod: "rendered-dom"
+    });
+    database.updateCrawlAsset(asset.id, {
+      downloadStatus: "downloaded",
+      mimeType,
+      sizeBytes: Buffer.byteLength(content),
+      storagePath: path.relative(artifactsPath, storedFile).split(path.sep).join("/")
+    });
+    return asset;
+  };
+  const css = createStoredAsset("https://example.com/css/site.css", "stylesheet", "text/css", "body { background-image: url('/images/hero.png'); }");
+  const script = createStoredAsset("https://example.com/js/app.js", "script", "text/javascript", "document.body.dataset.loaded = 'true';");
+  const image = createStoredAsset("https://example.com/images/hero.png", "image", "image/png", "png-fixture");
+
+  const structure = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/structure?limit=1` });
+  assert.equal(structure.statusCode, 200);
+  assert.equal(structure.json().pagination.total, 4);
+  assert.equal(structure.json().files.length, 1);
+  assert.ok(structure.headers["server-timing"]);
+  const allStructure = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/structure?limit=20` });
+  assert.equal(allStructure.json().fileCount, 4);
+  assert.ok(allStructure.json().files.some((file: { path: string }) => file.path === "index.html"));
+
+  const previewUrl = `/api/crawl-runs/${run.id}/preview-pages/${page.id}`;
+  const preview = await server.inject({ method: "GET", url: previewUrl });
+  assert.equal(preview.statusCode, 200);
+  assert.match(preview.headers["content-security-policy"], /sandbox/);
+  assert.match(preview.headers["content-security-policy"], /script-src 'none'/);
+  assert.match(preview.headers["content-security-policy"], /preview-assets/);
+  assert.doesNotMatch(preview.headers["content-security-policy"], /'self'/);
+  assert.match(preview.body, new RegExp(`/preview-assets/${css.id}`));
+  assert.match(preview.body, new RegExp(`/preview-assets/${image.id}`));
+  assert.match(preview.body, new RegExp(`/preview-assets/${script.id}`));
+  assert.equal((await server.inject({ method: "GET", url: previewUrl, headers: { "if-none-match": preview.headers.etag } })).statusCode, 304);
+
+  const cssResponse = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/preview-assets/${css.id}` });
+  assert.equal(cssResponse.statusCode, 200);
+  assert.match(cssResponse.body, new RegExp(`/preview-assets/${image.id}`));
+  const imageResponse = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/preview-assets/${image.id}` });
+  assert.equal(imageResponse.statusCode, 200);
+  assert.equal(imageResponse.body, "png-fixture");
+  assert.equal((await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/preview-assets/${script.id}` })).statusCode, 415);
+
+  await server.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("formatter API previews without writes, applies into a complete isolated copy, and exports it", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "extractor-format-api-"));
+  const artifactsPath = path.join(directory, "artifacts");
+  fs.mkdirSync(artifactsPath, { recursive: true });
+  const database = new Database(path.join(directory, "test.db"));
+  const server = buildServer(database, artifactsPath);
+  try {
+  const project = database.createProject({ name: "Formatting fixture", targetUrl: "https://example.com/" });
+  const run = database.createCrawlRun(project.id, 1, 0);
+  database.updateCrawlRun(run.id, { status: "completed", completedAt: new Date().toISOString() });
+  const pageUrl = "https://example.com/";
+  const htmlPath = crawlSourcePath(artifactsPath, run.id, crawlPageKey(pageUrl));
+  fs.mkdirSync(path.dirname(htmlPath), { recursive: true });
+  fs.writeFileSync(htmlPath, "<!doctype html><html><body><h1>Fixture</h1></body></html>");
+  database.addCrawledPage({
+    runId: run.id,
+    url: pageUrl,
+    title: "Fixture",
+    statusCode: 200,
+    crawlError: null,
+    inaccessibleStylesheets: [],
+    discoveryLimitsReached: [],
+    interactionDiscoveryRan: false,
+    interactionCount: 0,
+    depth: 0,
+    htmlBytes: fs.statSync(htmlPath).size,
+    screenshotPath: null,
+    domSnapshotPath: htmlPath,
+    stylesheetUrls: [],
+    scriptUrls: [],
+    assetUrls: [],
+    extractedCss: [],
+    downloadedAssets: 1,
+    crawledAt: new Date().toISOString()
+  });
+  const imageUrl = "https://example.com/images/hero.png";
+  const imagePath = crawlAssetPath(artifactsPath, run.id, crawlPageKey(pageUrl), imageUrl);
+  fs.mkdirSync(path.dirname(imagePath), { recursive: true });
+  fs.writeFileSync(imagePath, Buffer.from([137, 80, 78, 71]));
+  const image = database.registerCrawlAsset({
+    projectId: project.id,
+    runId: run.id,
+    url: imageUrl,
+    canonicalUrl: imageUrl,
+    category: "image",
+    filename: "hero.png",
+    extension: "png",
+    sourcePage: pageUrl,
+    discoveryMethod: "rendered-dom"
+  });
+  database.updateCrawlAsset(image.id, {
+    downloadStatus: "downloaded",
+    mimeType: "image/png",
+    sizeBytes: 4,
+    storagePath: path.relative(artifactsPath, imagePath).split(path.sep).join("/")
+  });
+
+  const preview = await server.inject({
+    method: "POST",
+    url: `/api/crawl-runs/${run.id}/format`,
+    payload: { operation: "preview", mode: "file", path: "index.html" }
+  });
+  assert.equal(preview.statusCode, 200);
+  assert.equal(preview.json().totalFiles, 1);
+  assert.equal(preview.json().results[0].status, "formatted");
+  assert.equal("original" in preview.json().results[0], false);
+  assert.equal("formattedPath" in preview.json().results[0], false);
+  assert.equal(fs.existsSync(path.join(artifactsPath, "formatted", run.id)), false);
+
+  const applied = await server.inject({
+    method: "POST",
+    url: `/api/crawl-runs/${run.id}/format`,
+    payload: { operation: "apply", mode: "file", path: "index.html" }
+  });
+  assert.equal(applied.statusCode, 200);
+  assert.equal(applied.json().formattedProjectAvailable, true);
+  assert.equal(applied.json().summary.formatted, 1);
+  const outputRoot = path.join(artifactsPath, "formatted", run.id);
+  assert.match(fs.readFileSync(path.join(outputRoot, "index.html"), "utf8"), /<h1>Fixture<\/h1>/);
+  assert.deepEqual(fs.readFileSync(path.join(outputRoot, "assets", "example.com", "images", "hero.png")), Buffer.from([137, 80, 78, 71]));
+  assert.equal(fs.readFileSync(htmlPath, "utf8"), "<!doctype html><html><body><h1>Fixture</h1></body></html>");
+
+  const exported = await server.inject({ method: "GET", url: `/api/crawl-runs/${run.id}/formatted.zip` });
+  assert.equal(exported.statusCode, 200);
+  const archive = unzipSync(exported.rawPayload);
+  assert.ok(archive["index.html"]);
+  assert.deepEqual(Buffer.from(archive["assets/example.com/images/hero.png"]!), Buffer.from([137, 80, 78, 71]));
+
+  } finally {
+    await server.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("analyzer produces evidence-backed report", async () => {

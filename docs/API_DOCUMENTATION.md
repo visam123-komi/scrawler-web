@@ -22,7 +22,7 @@ Errors use a JSON envelope:
 - `GET /api/projects` — project list with summary.
 - `POST /api/projects` — create a project, e.g. `{ "name": "Example", "targetUrl": "https://example.com" }`.
 - `GET /api/projects/:id` — project detail.
-- `DELETE /api/projects/:id` — delete a project.
+- `DELETE /api/projects/:id` — delete a project and its database-owned rows. Active crawl/reconstruction work is rejected with `409`; managed crawl/reconstruction/formatted artifacts are removed after the database deletion. Partial filesystem cleanup is reported in `cleanupWarnings`.
 - `GET /api/projects/:id/export` — export project data.
 - `GET /api/projects/:id/backup` — download a project backup.
 - `POST /api/projects/import` — import a project export.
@@ -36,10 +36,17 @@ Errors use a JSON envelope:
 - `GET /api/crawl-runs/:id/assets` — paginated asset records; returns pagination metadata and a whole-run report. Query parameters: `category`, `status`, `mime`, `sourcePage`, `sortBy`, `sortDir`, `limit`, and `offset`. Supported sort fields are `discoveredAt`, `filename`, `category`, `status`, `sizeBytes`, and `mimeType`; `sortDir` is `asc` or `desc`.
 - `GET /api/crawl-runs/:id/assets/:assetId/content` — safe asset content delivery for supported previews.
 - `GET /api/crawl-runs/:id/archive.zip` — stream a ZIP for a terminal crawl.
+- `GET /api/crawl-runs/:id/structure?limit=...&offset=...&query=...` — search and page through the real captured page, downloaded-asset, and screenshot inventory.
+- `GET /api/crawl-runs/:id/preview-pages/:pageId` — serve a captured page with known local references rewritten to stored resources. The response is sandboxed by CSP; scripts and uncaptured network resources are disabled.
+- `GET /api/crawl-runs/:id/preview-assets/:assetId` and `/preview-screenshots/:pageId` — serve captured preview resources only. Unsupported active content (including JavaScript and HTML assets) is rejected.
+- `POST /api/crawl-runs/:id/format` — format a file, folder, or project (`{ "operation": "preview" | "apply", "mode": "file" | "folder" | "project", "path": "..." }`). Preview returns bounded diffs without writing. Apply writes a separate `artifacts/formatted/:runId` copy; unsupported/binary files are retained unchanged, source files remain read-only, and the response exposes only the first 40 bounded result summaries.
+- `GET /api/crawl-runs/:id/formatted.zip` — export the formatted copy after apply.
 
 Asset categories include `image`, `font`, `stylesheet`, `script`, `media`, `data`, `model`, `document`, `other`, and `unknown`. Asset states include `pending`, `downloaded`, `failed`, `skipped`, and `blocked`. `limit` defaults to 100 and is capped at 250; `offset` defaults to 0 and is capped at 1,000,000. Category/status/sort values are validated and invalid values return a client error. `pagination.total` reflects filtered records; `report` describes the full run. Internal storage paths are not returned.
 
 Asset responses include the original `url`, redirect-resolved `finalUrl`, browser and download status/MIME metadata, request method/type/initiator, retry count, and source pages. CSS-discovered assets also include `sourceStylesheets` and the original relative `originalReferences`; duplicate references retain all provenance. The exact `/cdn-cgi/rum` telemetry endpoint is marked `skipped` with `NON_ASSET_TELEMETRY`, and its POST is not forwarded as an asset download.
+
+The structure inventory contains only actual persisted page snapshots, successfully downloaded assets, and screenshots; pagination limits response size. Page previews do not execute captured JavaScript, and their CSP permits resource fetches only from this run's preview endpoints (plus inline CSS/data URLs where needed). The formatter operates on a temporary materialized copy and writes applied output separately from crawl storage; it does not change the original archive or database records.
 
 The crawler combines original HTML, settled DOM, stylesheet and computed-rule inspection, JavaScript module references, network observations, and Performance entries. CSSOM rules resolve relative references against their declaring stylesheet, including recursively accessible imports; inline CSS resolves against the document base. Same-origin semantic interaction/scroll discovery is bounded (defaults: five interactions, eight scroll steps, ten seconds total exploration, and five seconds per interaction); set `CRAWLER_INTERACTION_DISCOVERY=false` to disable interaction discovery. Page navigation defaults to 90 seconds (`CRAWLER_TIMEOUT_MS`).
 

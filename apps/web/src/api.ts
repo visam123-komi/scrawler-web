@@ -1,4 +1,13 @@
-import type { AiProviderStatus, AiTask, AnalysisReport, CrawledPage, CrawlAssetFilters, CrawlAssetListResult, CrawlRun, LocalAuthStatus, Notification, PlatformStatus, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
+import type { AiProviderStatus, AiTask, AnalysisReport, CrawledPage, CrawlAssetFilters, CrawlAssetListResult, CrawlRun, CrawlStructureResponse, LocalAuthStatus, Notification, PlatformStatus, Project, ReconstructionRun, StudioCheckpoint, StudioFile, ValidationRun } from "@extractor/shared";
+
+async function responseError(response: Response, fallback: string): Promise<Error> {
+  try {
+    const data = await response.json() as { error?: { message?: string } };
+    return new Error(data.error?.message ?? `${fallback} (HTTP ${response.status})`);
+  } catch {
+    return new Error(`${fallback} (HTTP ${response.status})`);
+  }
+}
 
 export async function getProjects(): Promise<Project[]> {
   const response = await fetch("/api/projects");
@@ -14,13 +23,73 @@ export async function createProject(name: string, targetUrl: string): Promise<Pr
     body: JSON.stringify({ name, targetUrl })
   });
   const data = await response.json() as { project?: Project; error?: { message: string } };
-  if (!response.ok) throw new Error(data.error?.message ?? "Could not create project");
-  return data.project!;
+  if (!response.ok) throw new Error(data.error?.message ?? `Could not create project (HTTP ${response.status})`);
+  if (!data.project) throw new Error("Project creation returned no persisted project record");
+  return data.project;
 }
 
-export async function deleteProject(id: string): Promise<void> {
+export async function deleteProject(id: string): Promise<{ cleanupWarnings: string[] }> {
   const response = await fetch(`/api/projects/${id}`, { method: "DELETE" });
-  if (!response.ok) throw new Error("Could not delete project");
+  if (!response.ok) throw await responseError(response, "Could not delete project");
+  if (response.status === 204) return { cleanupWarnings: [] };
+  return await response.json() as { cleanupWarnings: string[] };
+}
+
+export async function getCrawlStructure(
+  runId: string,
+  options: { limit?: number; offset?: number; query?: string } = {}
+): Promise<CrawlStructureResponse> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.query) params.set("q", options.query);
+  const suffix = params.size ? `?${params.toString()}` : "";
+  const response = await fetch(`/api/crawl-runs/${encodeURIComponent(runId)}/structure${suffix}`);
+  if (!response.ok) throw await responseError(response, "Could not load crawl structure");
+  return await response.json() as CrawlStructureResponse;
+}
+
+export function getCrawlPreviewPageUrl(runId: string, pageId: string): string {
+  return `/api/crawl-runs/${encodeURIComponent(runId)}/preview-pages/${encodeURIComponent(pageId)}`;
+}
+
+export function getCrawlPreviewAssetUrl(runId: string, assetId: string): string {
+  return `/api/crawl-runs/${encodeURIComponent(runId)}/preview-assets/${encodeURIComponent(assetId)}`;
+}
+
+export interface CrawlFormattingResult {
+  relativePath: string;
+  operation: "preview" | "apply";
+  status: "formatted" | "skipped" | "failed";
+  reason?: string;
+  message?: string;
+  diff?: string;
+}
+
+export interface CrawlFormattingResponse {
+  operation: "preview" | "apply";
+  mode: "file" | "folder" | "project";
+  results: CrawlFormattingResult[];
+  totalFiles: number;
+  summary: { formatted: number; skipped: number; failed: number };
+  formattedProjectAvailable: boolean;
+}
+
+export async function formatCrawlProject(
+  runId: string,
+  input: { operation: "preview" | "apply"; mode: "file" | "folder" | "project"; path?: string }
+): Promise<CrawlFormattingResponse> {
+  const response = await fetch(`/api/crawl-runs/${encodeURIComponent(runId)}/format`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  });
+  if (!response.ok) throw await responseError(response, "Could not format the captured project");
+  return await response.json() as CrawlFormattingResponse;
+}
+
+export function getCrawlFormattedArchiveUrl(runId: string): string {
+  return `/api/crawl-runs/${encodeURIComponent(runId)}/formatted.zip`;
 }
 
 export async function getProject(id: string): Promise<Project> {

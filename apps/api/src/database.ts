@@ -251,17 +251,16 @@ export class Database {
       let latestAnalysis: Project["latestAnalysis"] = null;
       if (latestCrawl) {
         const reportRow = this.db.prepare(
-          "SELECT id, framework_detections, design_tokens FROM analysis_reports WHERE run_id = ? ORDER BY created_at DESC LIMIT 1"
+          "SELECT id, report_json FROM analysis_reports WHERE run_id = ? ORDER BY created_at DESC LIMIT 1"
         ).get(latestCrawl.id);
         if (reportRow) {
-          const frameworks = JSON.parse(String(reportRow.framework_detections)) as Array<{ name: string }>;
-          const tokens = JSON.parse(String(reportRow.design_tokens)) as { colors?: string[] };
+          const report = JSON.parse(String(reportRow.report_json)) as AnalysisReport;
           const evidenceCountRow = this.db.prepare(
             "SELECT COUNT(*) AS count FROM evidence_records WHERE report_id = ?"
           ).get(String(reportRow.id));
           latestAnalysis = {
-            frameworkNames: frameworks.map((item) => item.name),
-            colorCount: Array.isArray(tokens.colors) ? tokens.colors.length : 0,
+            frameworkNames: report.frameworkDetections.map((item) => item.name),
+            colorCount: report.designTokens.colors.length,
             evidenceCount: Number(evidenceCountRow?.count ?? 0)
           };
         }

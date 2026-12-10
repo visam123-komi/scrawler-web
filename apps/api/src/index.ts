@@ -9,6 +9,7 @@ import type {
   CrawlAsset,
   CrawlAssetListResult,
   CrawlAssetSortField,
+  CrawlStructureFile,
   SortDirection
 } from "@extractor/shared";
 import { Crawler } from "./crawler.js";
@@ -16,11 +17,23 @@ import { assertPublicHttpUrl } from "./url-safety.js";
 import { analyzeCrawl } from "./intelligence.js";
 import { createReconstructionRun, reconstructProject } from "./reconstruction.js";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { OpenAiCompatibleAdapter } from "./ai.js";
-import { createCrawlArchive } from "./crawl-archive.js";
+import {
+  createCrawlArchive,
+  crawlAssetArchivePath,
+  crawlPageArchivePath,
+  crawlPageKey,
+  crawlSourcePath,
+  createDirectoryArchive,
+  rewriteCrawlPreviewCss,
+  rewriteCrawlPreviewHtml
+} from "./crawl-archive.js";
+import { materializeCrawlRunForFormatting } from "./crawl-format-source.js";
+import { formatCrawlFiles } from "./formatter.js";
 
 const assetCategories: AssetCategory[] = [
   "image", "font", "stylesheet", "script", "media", "data", "model", "document", "other", "unknown"
@@ -45,6 +58,133 @@ const safePreviewMimeTypes = new Set([
   "video/webm",
   "video/ogg"
 ]);
+const safeWebsitePreviewMimeTypes = new Set([
+  ...safePreviewMimeTypes,
+  "text/css",
+  "font/woff",
+  "font/woff2",
+  "font/ttf",
+  "font/otf",
+  "application/font-woff",
+  "application/vnd.ms-fontobject"
+]);
+
+function containsSymlinkComponent(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return true;
+  let current = root;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, segment);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+  return false;
+}
+
+function ensureArtifactDirectory(artifactsPath: string, candidate: string): string {
+  const root = fs.realpathSync(path.resolve(artifactsPath));
+  const resolved = path.resolve(candidate);
+  const relative = path.relative(root, resolved);
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error("OUTPUT_PATH_OUTSIDE_ARTIFACTS");
+  }
+  let current = root;
+  for (const segment of relative.split(path.sep)) {
+    current = path.join(current, segment);
+    try {
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("UNSAFE_OUTPUT_DIRECTORY");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      try {
+        fs.mkdirSync(current);
+      } catch (createError) {
+        if ((createError as NodeJS.ErrnoException).code !== "EEXIST") throw createError;
+      }
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("UNSAFE_OUTPUT_DIRECTORY");
+    }
+  }
+  return current;
+}
+
+function safeArtifactFile(artifactsPath: string, candidate: string | null): string | null {
+  if (!candidate) return null;
+  try {
+    const root = fs.realpathSync(path.resolve(artifactsPath));
+    const resolved = path.resolve(path.isAbsolute(candidate) ? candidate : path.join(root, candidate));
+    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return null;
+    if (containsSymlinkComponent(root, resolved)) return null;
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+    const realPath = fs.realpathSync(resolved);
+    if (realPath !== root && !realPath.startsWith(`${root}${path.sep}`)) return null;
+    return realPath;
+  } catch {
+    return null;
+  }
+}
+
+function safeArtifactDirectory(artifactsPath: string, candidate: string): string | null {
+  try {
+    const root = fs.realpathSync(path.resolve(artifactsPath));
+    const resolved = path.resolve(candidate);
+    if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) return null;
+    if (containsSymlinkComponent(root, resolved)) return null;
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    const realPath = fs.realpathSync(resolved);
+    return realPath.startsWith(`${root}${path.sep}`) ? realPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePreviewUrl(input: string, baseUrl: string): string | null {
+  try {
+    const url = new URL(input, baseUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function addPreviewAliases(targets: Map<string, string>, input: string, mappedPath: string): void {
+  const normalized = normalizePreviewUrl(input, input);
+  if (!normalized) return;
+  targets.set(normalized, mappedPath);
+  const url = new URL(normalized);
+  if (url.pathname !== "/") {
+    url.pathname = url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : `${url.pathname}/`;
+    targets.set(url.toString(), mappedPath);
+  }
+}
+
+function crawlPreviewContentSecurityPolicy(runId: string): string {
+  const origin = new URL(config.corsOrigin).origin;
+  const assets = `${origin}/api/crawl-runs/${encodeURIComponent(runId)}/preview-assets/`;
+  const screenshots = `${origin}/api/crawl-runs/${encodeURIComponent(runId)}/preview-screenshots/`;
+  return [
+    "sandbox",
+    "default-src 'none'",
+    "script-src 'none'",
+    `style-src 'unsafe-inline' ${assets}`,
+    `img-src ${assets} ${screenshots} data:`,
+    `font-src ${assets} data:`,
+    `media-src ${assets} data:`,
+    "connect-src 'none'",
+    "form-action 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'"
+  ].join("; ");
+}
 
 function isAssetSortField(value: string): value is CrawlAssetSortField {
   return assetSortFields.includes(value as CrawlAssetSortField);
@@ -226,6 +366,8 @@ export function buildServer(database = new Database(config.databasePath), artifa
   const app = Fastify({
     logger: { level: config.logLevel }
   });
+  const previewHtmlCache = new Map<string, { html: string; etag: string; bytes: number }>();
+  let previewHtmlCacheBytes = 0;
 
   app.register(cors, { origin: config.corsOrigin });
   const crawler = new Crawler();
@@ -247,12 +389,15 @@ export function buildServer(database = new Database(config.databasePath), artifa
   });
 
   app.post<{ Body: CreateProjectInput }>("/api/projects", async (request, reply) => {
-    const { name, targetUrl } = request.body ?? {};
-    if (!name?.trim() || name.trim().length > 120) {
+    const body = request.body as Partial<CreateProjectInput> | undefined;
+    const name = body?.name;
+    const targetUrl = body?.targetUrl;
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 120) {
       return reply.code(400).send({ error: { code: "INVALID_NAME", message: "Name must be 1–120 characters" } });
     }
     let url: URL;
     try {
+      if (typeof targetUrl !== "string") throw new Error("INVALID_URL");
       url = new URL(targetUrl);
     } catch {
       return reply.code(400).send({ error: { code: "INVALID_URL", message: "Enter a valid absolute URL" } });
@@ -260,15 +405,118 @@ export function buildServer(database = new Database(config.databasePath), artifa
     if (!["http:", "https:"].includes(url.protocol)) {
       return reply.code(400).send({ error: { code: "INVALID_PROTOCOL", message: "Only HTTP and HTTPS URLs are allowed" } });
     }
-    const project = database.createProject({ name: name.trim(), targetUrl: url.toString() });
-    return reply.code(201).send({ project });
+    try {
+      const created = database.createProject({ name: name.trim(), targetUrl: url.toString() });
+      const project = database.getProject(created.id);
+      if (!project) throw new Error("PROJECT_INSERT_NOT_VISIBLE");
+      return reply.code(201).send({ project });
+    } catch (error) {
+      request.log.error({ err: error }, "Project persistence failed");
+      return reply.code(500).send({
+        error: { code: "PROJECT_PERSISTENCE_FAILED", message: "The project could not be saved. Please try again." }
+      });
+    }
   });
 
   app.delete<{ Params: { id: string } }>("/api/projects/:id", async (request, reply) => {
+    const project = database.getProject(request.params.id);
+    if (!project) {
+      return reply.code(404).send({ error: { code: "PROJECT_NOT_FOUND", message: "Project not found" } });
+    }
+    const runs = database.listCrawlRuns(project.id);
+    if (runs.some((run) => run.status === "pending" || run.status === "running")) {
+      return reply.code(409).send({
+        error: { code: "PROJECT_CRAWL_ACTIVE", message: "Cancel or wait for the active crawl before deleting this project." }
+      });
+    }
+    const reconstructions = runs.flatMap((run) => database.listReconstructionRuns(run.id));
+    if (reconstructions.some((run) => run.status === "pending" || run.status === "building")) {
+      return reply.code(409).send({
+        error: { code: "PROJECT_RECONSTRUCTION_ACTIVE", message: "Wait for the active reconstruction before deleting this project." }
+      });
+    }
+
+    const filesToRemove = new Set<string>();
+    const directoriesToRemove = new Set<string>();
+    for (const run of runs) {
+      directoriesToRemove.add(path.join(artifactsPath, `${run.id}-assets`));
+      directoriesToRemove.add(path.join(artifactsPath, "formatted", run.id));
+      for (const page of database.listCrawledPages(run.id)) {
+        if (page.screenshotPath) filesToRemove.add(page.screenshotPath);
+        if (page.domSnapshotPath) filesToRemove.add(page.domSnapshotPath);
+        filesToRemove.add(crawlSourcePath(artifactsPath, run.id, crawlPageKey(page.url)));
+      }
+      for (const asset of database.listCrawlAssets(run.id)) {
+        if (asset.storagePath) filesToRemove.add(asset.storagePath);
+      }
+    }
+    for (const reconstruction of reconstructions) {
+      if (reconstruction.outputPath) directoriesToRemove.add(reconstruction.outputPath);
+    }
+
     if (!database.deleteProject(request.params.id)) {
       return reply.code(404).send({ error: { code: "PROJECT_NOT_FOUND", message: "Project not found" } });
     }
-    return reply.code(204).send();
+
+    const cleanupWarnings: string[] = [];
+    for (const file of filesToRemove) {
+      const safeFile = safeArtifactFile(artifactsPath, file);
+      if (!safeFile) continue;
+      try {
+        fs.rmSync(safeFile);
+      } catch (error) {
+        request.log.warn({ err: error }, "Could not remove a project artifact file");
+        cleanupWarnings.push("Some crawl files could not be removed from disk.");
+      }
+    }
+    for (const directory of directoriesToRemove) {
+      try {
+        const root = fs.realpathSync(path.resolve(artifactsPath));
+        const resolved = path.resolve(directory);
+        if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+          cleanupWarnings.push("Some project output paths were outside the managed artifacts directory.");
+          continue;
+        }
+        if (containsSymlinkComponent(root, resolved)) {
+          cleanupWarnings.push("A project output path contained a symbolic link and was preserved.");
+          continue;
+        }
+        if (!fs.existsSync(resolved)) continue;
+        const stat = fs.lstatSync(resolved);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          cleanupWarnings.push("A project output directory was not a regular managed directory.");
+          continue;
+        }
+        const realPath = fs.realpathSync(resolved);
+        if (realPath === root || !realPath.startsWith(`${root}${path.sep}`)) {
+          cleanupWarnings.push("A project output directory resolved outside managed storage.");
+          continue;
+        }
+        if (path.basename(resolved).endsWith("-assets")) {
+          const knownRunIds = new Set(runs.map((run) => run.id));
+          if (!knownRunIds.has(path.basename(resolved).slice(0, -"-assets".length))) {
+            cleanupWarnings.push("An asset directory did not match a project crawl run.");
+            continue;
+          }
+        } else {
+          const reconstructionRoot = path.resolve(root, "reconstructed");
+          const formattedRoot = path.resolve(root, "formatted");
+          const isReconstruction = path.dirname(resolved) === reconstructionRoot &&
+            reconstructions.some((item) => item.id === path.basename(resolved));
+          const isFormattedProject = path.dirname(resolved) === formattedRoot &&
+            runs.some((item) => item.id === path.basename(resolved));
+          if (!isReconstruction && !isFormattedProject) {
+            cleanupWarnings.push("An output directory did not match this project.");
+            continue;
+          }
+        }
+        fs.rmSync(realPath, { recursive: true, force: false });
+      } catch (error) {
+        request.log.warn({ err: error }, "Could not remove a project output directory");
+        cleanupWarnings.push("Some project output directories could not be removed.");
+      }
+    }
+    return { deleted: true, cleanupWarnings: [...new Set(cleanupWarnings)] };
   });
 
   app.post<{ Params: { id: string }; Body: { maxPages?: number; maxDepth?: number } }>(
@@ -306,6 +554,244 @@ export function buildServer(database = new Database(config.databasePath), artifa
     }
     return { run, pages: database.listCrawledPages(run.id) };
   });
+
+  app.get<{
+    Params: { id: string };
+    Querystring: { limit?: string; offset?: string; q?: string };
+  }>("/api/crawl-runs/:id/structure", async (request, reply) => {
+    const startedAt = performance.now();
+    const run = database.getCrawlRun(request.params.id);
+    if (!run) {
+      return reply.code(404).send({ error: { code: "CRAWL_RUN_NOT_FOUND", message: "Crawl run not found" } });
+    }
+
+    const pages = database.listCrawledPages(run.id);
+    const assets = database.listCrawlAssets(run.id);
+    const filesByPath = new Map<string, CrawlStructureFile>();
+    for (const [index, page] of pages.entries()) {
+      let htmlArchivePath: string;
+      try {
+        htmlArchivePath = page.depth === 0 ? "index.html" : crawlPageArchivePath(page.url);
+      } catch {
+        htmlArchivePath = `pages/${page.id}.html`;
+      }
+      const sourceHtml = safeArtifactFile(artifactsPath, page.domSnapshotPath)
+        ?? safeArtifactFile(artifactsPath, crawlSourcePath(artifactsPath, run.id, crawlPageKey(page.url)));
+      if (sourceHtml) {
+        filesByPath.set(htmlArchivePath, {
+          path: htmlArchivePath,
+          name: path.posix.basename(htmlArchivePath),
+          kind: "page",
+          mimeType: "text/html",
+          sizeBytes: fs.statSync(sourceHtml).size,
+          sourceUrl: page.url,
+          pageId: page.id
+        });
+      }
+
+      const screenshot = safeArtifactFile(artifactsPath, page.screenshotPath);
+      if (screenshot) {
+        const screenshotPath = `screenshots/page-${String(index + 1).padStart(3, "0")}.png`;
+        filesByPath.set(screenshotPath, {
+          path: screenshotPath,
+          name: path.posix.basename(screenshotPath),
+          kind: "screenshot",
+          mimeType: "image/png",
+          sizeBytes: fs.statSync(screenshot).size,
+          sourceUrl: page.url,
+          pageId: page.id
+        });
+      }
+    }
+
+    for (const asset of assets) {
+      if (asset.downloadStatus !== "downloaded") continue;
+      const assetFile = safeArtifactFile(artifactsPath, asset.storagePath);
+      if (!assetFile) continue;
+      let archivePath: string;
+      try {
+        archivePath = crawlAssetArchivePath(asset.canonicalUrl || asset.url);
+      } catch {
+        continue;
+      }
+      const mimeType = (asset.mimeType ?? "application/octet-stream").split(";")[0]!.trim().toLowerCase();
+      filesByPath.set(archivePath, {
+        path: archivePath,
+        name: path.posix.basename(archivePath),
+        kind: "asset",
+        mimeType,
+        sizeBytes: fs.statSync(assetFile).size,
+        sourceUrl: asset.url,
+        assetId: asset.id,
+        downloadStatus: asset.downloadStatus
+      });
+    }
+
+    const allFiles = [...filesByPath.values()].sort((left, right) => left.path.localeCompare(right.path));
+    const limit = parseBoundedInteger(request.query.limit, 500, 1000);
+    const offset = parseBoundedInteger(request.query.offset, 0, 100000);
+    if (limit === null || limit < 1 || offset === null) {
+      return reply.code(400).send({ error: { code: "INVALID_STRUCTURE_PAGE", message: "Structure paging values are invalid" } });
+    }
+    const search = request.query.q?.trim().toLowerCase().slice(0, 200) ?? "";
+    const matchingFiles = search
+      ? allFiles.filter((file) => file.path.toLowerCase().includes(search) || file.sourceUrl.toLowerCase().includes(search))
+      : allFiles;
+    const files = matchingFiles.slice(offset, offset + limit);
+    const totalBytes = matchingFiles.reduce((total, file) => total + file.sizeBytes, 0);
+    reply.header("Server-Timing", `structure;dur=${(performance.now() - startedAt).toFixed(1)}`);
+    return {
+      runId: run.id,
+      files,
+      pages: pages.map(({ id, url, title, depth }) => ({ id, url, title, depth })),
+      pagination: { offset, limit, total: matchingFiles.length },
+      fileCount: matchingFiles.length,
+      totalBytes: search
+        ? totalBytes
+        : allFiles.reduce((total, file) => total + file.sizeBytes, 0)
+    };
+  });
+
+  app.get<{ Params: { id: string; pageId: string } }>(
+    "/api/crawl-runs/:id/preview-pages/:pageId",
+    async (request, reply) => {
+      const run = database.getCrawlRun(request.params.id);
+      if (!run) {
+        return reply.code(404).send({ error: { code: "CRAWL_RUN_NOT_FOUND", message: "Crawl run not found" } });
+      }
+      const pages = database.listCrawledPages(run.id);
+      const page = pages.find((item) => item.id === request.params.pageId);
+      if (!page) {
+        return reply.code(404).send({ error: { code: "PAGE_NOT_FOUND", message: "Crawled page not found" } });
+      }
+      const htmlPath = safeArtifactFile(artifactsPath, page.domSnapshotPath)
+        ?? safeArtifactFile(artifactsPath, crawlSourcePath(artifactsPath, run.id, crawlPageKey(page.url)));
+      if (!htmlPath) {
+        return reply.code(404).send({ error: { code: "PAGE_CONTENT_UNAVAILABLE", message: "Captured page HTML is unavailable" } });
+      }
+      const size = fs.statSync(htmlPath).size;
+      if (size > 10 * 1024 * 1024) {
+        return reply.code(413).send({ error: { code: "PAGE_PREVIEW_TOO_LARGE", message: "Captured page is too large to preview safely" } });
+      }
+
+      const cacheKey = `${run.id}:${page.id}`;
+      const cached = run.status === "completed" ? previewHtmlCache.get(cacheKey) : undefined;
+      let html: string;
+      let etag: string;
+      if (cached) {
+        html = cached.html;
+        etag = cached.etag;
+      } else {
+        const pagePaths = new Map<string, string>();
+        for (const candidate of pages) {
+          const endpoint = `/api/crawl-runs/${encodeURIComponent(run.id)}/preview-pages/${encodeURIComponent(candidate.id)}`;
+          addPreviewAliases(pagePaths, candidate.url, endpoint);
+        }
+        const assetPaths = new Map<string, string>();
+        const assets = database.listCrawlAssets(run.id);
+        for (const asset of assets) {
+          if (asset.downloadStatus !== "downloaded" || !safeArtifactFile(artifactsPath, asset.storagePath)) continue;
+          const endpoint = `/api/crawl-runs/${encodeURIComponent(run.id)}/preview-assets/${encodeURIComponent(asset.id)}`;
+          for (const alias of [asset.url, asset.canonicalUrl, asset.finalUrl].filter((value): value is string => Boolean(value))) {
+            addPreviewAliases(assetPaths, alias, endpoint);
+          }
+        }
+        const pageArchivePath = page.depth === 0 ? "index.html" : crawlPageArchivePath(page.url);
+        html = rewriteCrawlPreviewHtml(fs.readFileSync(htmlPath, "utf8"), page.url, pageArchivePath, pagePaths, assetPaths);
+        etag = `"${createHash("sha256").update(html).digest("base64url")}"`;
+        const bytes = Buffer.byteLength(html);
+        if (run.status === "completed" && bytes <= 8 * 1024 * 1024) {
+          while (previewHtmlCache.size >= 24 || previewHtmlCacheBytes + bytes > 8 * 1024 * 1024) {
+            const oldest = previewHtmlCache.entries().next().value as [string, { html: string; etag: string; bytes: number }] | undefined;
+            if (!oldest) break;
+            previewHtmlCache.delete(oldest[0]);
+            previewHtmlCacheBytes -= oldest[1].bytes;
+          }
+          previewHtmlCache.set(cacheKey, { html, etag, bytes });
+          previewHtmlCacheBytes += bytes;
+        }
+      }
+      reply
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Cache-Control", "private, max-age=60")
+        .header("ETag", etag)
+        .header(
+          "Content-Security-Policy",
+          crawlPreviewContentSecurityPolicy(run.id)
+        );
+      if (request.headers["if-none-match"] === etag) return reply.code(304).send();
+      return reply.send(html);
+    }
+  );
+
+  app.get<{ Params: { id: string; assetId: string } }>(
+    "/api/crawl-runs/:id/preview-assets/:assetId",
+    async (request, reply) => {
+      const asset = database.getCrawlAssetById(request.params.id, request.params.assetId);
+      if (!asset || asset.downloadStatus !== "downloaded" || !asset.storagePath) {
+        return reply.code(404).send({ error: { code: "PREVIEW_ASSET_UNAVAILABLE", message: "Downloaded preview resource not found" } });
+      }
+      const mime = (asset.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+      if (!safeWebsitePreviewMimeTypes.has(mime) || mime === "text/html") {
+        return reply.code(415).send({ error: { code: "UNSUPPORTED_PREVIEW_TYPE", message: "This captured file type is not enabled in the isolated website preview" } });
+      }
+      const resolved = safeArtifactFile(artifactsPath, asset.storagePath);
+      if (!resolved) {
+        return reply.code(404).send({ error: { code: "ASSET_FILE_MISSING", message: "Captured resource is not available on disk" } });
+      }
+      if (mime === "text/css") {
+        const size = fs.statSync(resolved).size;
+        if (size > 5 * 1024 * 1024) {
+          return reply.code(413).send({ error: { code: "STYLESHEET_TOO_LARGE", message: "Stylesheet is too large to process for preview" } });
+        }
+        const mappings = new Map<string, string>();
+        for (const candidate of database.listCrawlAssets(asset.runId)) {
+          if (candidate.downloadStatus !== "downloaded" || !safeArtifactFile(artifactsPath, candidate.storagePath)) continue;
+          const endpoint = `/api/crawl-runs/${encodeURIComponent(asset.runId)}/preview-assets/${encodeURIComponent(candidate.id)}`;
+          for (const alias of [candidate.url, candidate.canonicalUrl, candidate.finalUrl].filter((value): value is string => Boolean(value))) {
+            addPreviewAliases(mappings, alias, endpoint);
+          }
+        }
+        const stylesheetUrl = asset.finalUrl ?? asset.canonicalUrl ?? asset.url;
+        reply
+          .header("Content-Type", "text/css; charset=utf-8")
+          .header("X-Content-Type-Options", "nosniff")
+          .header("Access-Control-Allow-Origin", "*")
+          .header("Content-Security-Policy", "default-src 'none'; sandbox");
+        return reply.send(rewriteCrawlPreviewCss(fs.readFileSync(resolved, "utf8"), stylesheetUrl, mappings));
+      }
+      reply
+        .header("Content-Type", mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Content-Disposition", "inline");
+      return reply.send(fs.createReadStream(resolved));
+    }
+  );
+
+  app.get<{ Params: { id: string; pageId: string } }>(
+    "/api/crawl-runs/:id/preview-screenshots/:pageId",
+    async (request, reply) => {
+      const page = database.listCrawledPages(request.params.id)
+        .find((item) => item.id === request.params.pageId);
+      if (!page) {
+        return reply.code(404).send({ error: { code: "PAGE_NOT_FOUND", message: "Crawled page not found" } });
+      }
+      const screenshot = safeArtifactFile(artifactsPath, page.screenshotPath);
+      if (!screenshot) {
+        return reply.code(404).send({ error: { code: "SCREENSHOT_UNAVAILABLE", message: "Captured screenshot is not available" } });
+      }
+      reply
+        .header("Content-Type", "image/png")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Content-Disposition", "inline");
+      return reply.send(fs.createReadStream(screenshot));
+    }
+  );
 
   app.get<{
     Params: { id: string };
@@ -419,6 +905,111 @@ export function buildServer(database = new Database(config.databasePath), artifa
     reply
       .header("Content-Type", "application/zip")
       .header("Content-Disposition", `attachment; filename="scrawler-crawl-${run.id}.zip"`);
+    return reply.send(archive);
+  });
+
+  app.post<{
+    Params: { id: string };
+    Body: { operation?: "preview" | "apply"; mode?: "file" | "folder" | "project"; path?: string };
+  }>("/api/crawl-runs/:id/format", async (request, reply) => {
+    const run = database.getCrawlRun(request.params.id);
+    if (!run) {
+      return reply.code(404).send({ error: { code: "CRAWL_RUN_NOT_FOUND", message: "Crawl run not found" } });
+    }
+    if (run.status === "pending" || run.status === "running") {
+      return reply.code(409).send({ error: { code: "RUN_IN_PROGRESS", message: "Wait for the crawl to finish before formatting its files" } });
+    }
+    const operation = request.body?.operation ?? "preview";
+    const mode = request.body?.mode ?? "project";
+    if (operation !== "preview" && operation !== "apply") {
+      return reply.code(400).send({ error: { code: "INVALID_FORMAT_OPERATION", message: "Operation must be preview or apply" } });
+    }
+    if (!["file", "folder", "project"].includes(mode)) {
+      return reply.code(400).send({ error: { code: "INVALID_FORMAT_MODE", message: "Mode must be file, folder, or project" } });
+    }
+    let requestedPath = "";
+    if (mode !== "project") {
+      const inputPath = request.body?.path;
+      if (typeof inputPath !== "string" || !inputPath.trim() || inputPath.includes("\0")) {
+        return reply.code(400).send({ error: { code: "INVALID_FORMAT_PATH", message: "Choose a file or folder to format" } });
+      }
+      requestedPath = inputPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+      if (!requestedPath || requestedPath.split("/").some((segment) => segment === "." || segment === "..")) {
+        return reply.code(400).send({ error: { code: "INVALID_FORMAT_PATH", message: "Formatting paths must stay inside the captured project" } });
+      }
+    }
+
+    const sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), `scrawler-format-${run.id}-`));
+    const outputRoot = path.join(artifactsPath, "formatted", run.id);
+    try {
+      const pages = database.listCrawledPages(run.id);
+      const assets = database.listCrawlAssets(run.id);
+      const allPaths = await materializeCrawlRunForFormatting(run.id, pages, assets, artifactsPath, sourceRoot);
+      const selectedPaths = mode === "project"
+        ? allPaths
+        : mode === "file"
+          ? allPaths.filter((filePath) => filePath === requestedPath)
+          : allPaths.filter((filePath) => filePath.startsWith(`${requestedPath}/`));
+      if (mode !== "project" && selectedPaths.length === 0) {
+        return reply.code(404).send({ error: { code: "FORMAT_PATH_NOT_FOUND", message: "No captured file matched the selected path" } });
+      }
+      if (operation === "apply") ensureArtifactDirectory(artifactsPath, outputRoot);
+      const results = await formatCrawlFiles({
+        sourceRoot,
+        outputRoot,
+        operation,
+        relativePaths: selectedPaths
+      });
+      const responseResults = results.slice(0, 40).map((result) => {
+        const message = result.message
+          ?.replaceAll(sourceRoot, "<captured-project>")
+          .replaceAll(outputRoot, "<formatted-copy>")
+          .slice(0, 1000);
+        return {
+          relativePath: result.relativePath,
+          operation: result.operation,
+          status: result.status,
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(message ? { message } : {}),
+          ...(result.diff ? { diff: result.diff.slice(0, 12_000) } : {})
+        };
+      });
+      return {
+        operation,
+        mode,
+        results: responseResults,
+        totalFiles: results.length,
+        summary: {
+          formatted: results.filter((result) => result.status === "formatted").length,
+          skipped: results.filter((result) => result.status === "skipped").length,
+          failed: results.filter((result) => result.status === "failed").length
+        },
+        formattedProjectAvailable: operation === "apply" && safeArtifactDirectory(artifactsPath, outputRoot) !== null
+      };
+    } catch (error) {
+      request.log.error({ err: error }, "Crawl project formatting failed");
+      return reply.code(500).send({
+        error: { code: "FORMAT_FAILED", message: "Could not format the captured project; see the API log for details." }
+      });
+    } finally {
+      fs.rmSync(sourceRoot, { recursive: true, force: true });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>("/api/crawl-runs/:id/formatted.zip", async (request, reply) => {
+    const run = database.getCrawlRun(request.params.id);
+    if (!run) {
+      return reply.code(404).send({ error: { code: "CRAWL_RUN_NOT_FOUND", message: "Crawl run not found" } });
+    }
+    const formattedRoot = path.resolve(artifactsPath, "formatted", run.id);
+    const realRoot = safeArtifactDirectory(artifactsPath, formattedRoot);
+    if (!realRoot) {
+      return reply.code(404).send({ error: { code: "FORMATTED_PROJECT_NOT_FOUND", message: "Apply formatting before exporting the formatted project" } });
+    }
+    const archive = await createDirectoryArchive(realRoot);
+    reply
+      .header("Content-Type", "application/zip")
+      .header("Content-Disposition", `attachment; filename="scrawler-formatted-${run.id}.zip"`);
     return reply.send(archive);
   });
 

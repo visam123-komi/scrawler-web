@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added project Structure browsing with a searchable, paginated inventory of captured pages, downloaded assets, and screenshots.
+- Added a sandboxed page preview that disables scripts and restricts resources to the selected crawl.
+- Added Prettier preview/apply workflows that preserve originals, create a complete separate formatted copy, and export it as a ZIP.
+- Hardened project creation/deletion feedback and scoped artifact cleanup; active crawl/reconstruction jobs now prevent deletion.
+- Fixed project summaries to read the persisted analysis report format, restoring project-list access for existing crawl data.
+- Added API and UI regression coverage and updated workspace/security/limitations documentation.
+
 ## 2026-12-03
 
 - Added the initial per-crawl asset inventory panel with category/status filters, pagination, summary metrics, and loading/error/empty states.

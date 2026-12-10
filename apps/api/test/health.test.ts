@@ -16,10 +16,19 @@ import {
   extractHtmlResourceReferences,
   extractResourceReferences,
   isCloudflareRumTelemetryUrl,
+  isFrameworkTransportResource,
+  isOrdinaryHtmlDocumentResource,
   isSafeInteractionCandidate,
   mergeResourceDiscoveries
 } from "../src/crawler.js";
-import { createAssetByteLimitTransform, extractImageDimensions, identifyAsset, normalizeAssetUrl, sha256File } from "../src/asset-intelligence.js";
+import {
+  createAssetByteLimitTransform,
+  extractImageDimensions,
+  identifyAsset,
+  normalizeAssetUrl,
+  sha256File,
+  validateAssetContent
+} from "../src/asset-intelligence.js";
 import { fetchPublicHttp, fetchPublicHttpWithRedirects, fetchPublicHttpWithRetries, requestPinnedPublicHttp } from "../src/public-http.js";
 import { isPrivateIp, resolvePublicHttpUrl } from "../src/url-safety.js";
 import { createHash } from "node:crypto";
@@ -109,17 +118,20 @@ test("asset records deduplicate references and report persisted download outcome
     initiatorType: "img",
     browserStatus: 200,
     browserMimeType: "image/png",
-    browserContentLength: 123
+    browserContentLength: 123,
+    browserError: "net::ERR_CONNECTION_RESET"
   });
   assert.equal(database.getCrawlAsset(first.id)?.browserStatus, 200);
   assert.equal(database.getCrawlAsset(first.id)?.browserMimeType, "image/png");
   assert.equal(database.getCrawlAsset(first.id)?.requestMethod, "GET");
+  assert.equal(database.getCrawlAsset(first.id)?.browserError, "net::ERR_CONNECTION_RESET");
   database.updateCrawlAsset(first.id, {
     downloadStatus: "downloaded",
     mimeType: "image/png",
     sizeBytes: 123,
     sha256: "abc123",
-    storagePath: `${run.id}-assets/image.png`
+    storagePath: `${run.id}-assets/image.png`,
+    downloadedAt: "2026-12-02T00:00:00.000Z"
   });
   const sameContent = database.registerCrawlAsset({
     ...input,
@@ -140,6 +152,7 @@ test("asset records deduplicate references and report persisted download outcome
   const report = database.getCrawlAssetReport(run.id);
   assert.equal(records.length, 2);
   assert.equal(records[0]?.downloadStatus, "downloaded");
+  assert.equal(records[0]?.downloadedAt, "2026-12-02T00:00:00.000Z");
   assert.equal(records[0]?.discoveryMethods.includes("performance-timing"), true);
   assert.equal(records[1]?.duplicateOfId, first.id);
   assert.equal(report.discoveredAssets, 2);
@@ -309,6 +322,19 @@ test("asset normalization, type recognition, image metadata, and file hashing ar
   assert.equal(normalizeAssetUrl("https://user:pass@example.com/hero.png"), null);
   assert.equal(identifyAsset("https://example.com/app.js", "text/javascript; charset=utf-8").category, "script");
   assert.equal(identifyAsset("https://example.com/image.jpg", "text/html").category, "unknown");
+  const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
+  assert.equal(validateAssetContent(pngSignature, "image", "image/png", "png"), null);
+  assert.equal(validateAssetContent(pngSignature, "image", "application/octet-stream", "png"), null);
+  assert.equal(validateAssetContent(Buffer.from("not png"), "image", "application/octet-stream", "png"), "INVALID_IMAGE_SIGNATURE");
+  assert.equal(validateAssetContent(Buffer.from("<html>404</html>"), "image", "image/png", "png"), "INVALID_IMAGE_SIGNATURE");
+  assert.equal(validateAssetContent(
+    Buffer.from('<?xml version="1.0"?><!-- icon --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"><svg xmlns="http://www.w3.org/2000/svg"/>'),
+    "image",
+    "image/svg+xml",
+    "svg"
+  ), null);
+  assert.equal(validateAssetContent(Buffer.from("font"), "font", "font/woff2", "woff2"), "INVALID_FONT_SIGNATURE");
+  assert.equal(validateAssetContent(Buffer.from("wOF2font"), "font", "font/woff2", "woff2"), null);
 
   const png = Buffer.alloc(24);
   Buffer.from("89504e470d0a1a0a", "hex").copy(png);
@@ -1315,6 +1341,7 @@ test("resource discovery merges methods and browser observations and limits inte
     browserMimeType: "image/png",
     resourceType: "image"
   });
+
   assert.deepEqual(merged[0]?.sourceStylesheets, [
     "https://example.com/css/main.css",
     "https://example.com/css/gallery.css"
@@ -1329,6 +1356,46 @@ test("resource discovery merges methods and browser observations and limits inte
   assert.equal(isSafeInteractionCandidate({
     tagName: "button", role: "button", label: "Open menu", hasControlTarget: true, insideForm: true, disabled: false
   }), false);
+});
+
+test("resource filtering distinguishes framework transport, HTML documents, and explicit downloads", () => {
+  assert.equal(isFrameworkTransportResource({
+    url: "https://example.com/page?_rsc=abc",
+    resourceType: "fetch",
+    mimeType: "text/x-component"
+  }), true);
+  assert.equal(isFrameworkTransportResource({
+    url: "https://example.com/image.png?_rsc=abc",
+    resourceType: "image",
+    mimeType: "image/png"
+  }), false);
+  assert.equal(isOrdinaryHtmlDocumentResource({
+    resourceType: "frame",
+    mimeType: "text/html",
+    discoveryMethods: ["browser-network"]
+  }), true);
+  assert.equal(isOrdinaryHtmlDocumentResource({
+    resourceType: "document",
+    mimeType: "text/html",
+    discoveryMethods: ["rendered-download-link"]
+  }), false);
+});
+
+test("JavaScript and JSON extraction requires resource context rather than extension-looking strings", () => {
+  const javascript = [
+    'const note = "/tracking/pixel.png";',
+    'const heroImageUrl = "/images/hero.png";',
+    'new Image().src = "../images/logo.svg";'
+  ].join("\n");
+  assert.deepEqual(extractResourceReferences(javascript, "text/javascript", "https://example.com/js/app.js"), [
+    "https://example.com/images/hero.png",
+    "https://example.com/images/logo.svg"
+  ]);
+  assert.deepEqual(extractResourceReferences(
+    '{"message":"not an asset.png","imageUrl":"/images/hero.png"}',
+    "application/json",
+    "https://example.com/data/page.json"
+  ), ["https://example.com/images/hero.png"]);
 });
 
 test("CSSOM browser evaluation does not inject named helper functions", () => {

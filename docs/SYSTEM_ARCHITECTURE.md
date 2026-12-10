@@ -10,14 +10,14 @@
 
 SQLite is the local source of truth. Projects own crawl runs; crawl runs own crawled pages, asset inventory rows, analysis reports, and reconstruction runs. Asset binary files and page artifacts are stored under the configured artifacts directory, not in SQLite.
 
-Asset rows use a stable ID and include canonical/final URL, category/MIME, response/browser observations, size, selected metadata, source pages, discovery methods, retry/status/error, hash, and storage/archive-related paths. Additive column checks migrate older page and asset tables without resetting the database.
+Asset rows use a stable ID and include canonical/final URL, category/MIME, response/browser observations and request failures, size, selected metadata, source pages, discovery methods, retry/status/error, download time, hash, and storage/archive-related paths. Additive column checks migrate older page and asset tables without resetting the database.
 
 ## Crawl and asset flow
 
 1. `POST /api/projects/:id/crawl` creates a run and starts the Playwright crawler.
 2. The crawler validates public HTTP(S) targets, captures same-origin pages, observes browser resources, and performs bounded scroll/interaction discovery.
 3. Source HTML, settled DOM, CSS, JavaScript, network observations, and Performance entries are normalized and merged.
-4. Discovered resources are registered in SQLite and downloaded sequentially with URL validation, redirect checks, retry, timeout, cancellation, and byte/count limits.
+4. Discovered resources are registered in SQLite and downloaded sequentially with URL validation, redirect checks, retry, timeout, cancellation, and byte/count limits. Responses stream to temporary files; only complete, non-empty files that pass applicable image/font signature checks are renamed into the asset store and marked downloaded.
 5. Page and asset results are persisted, including failed/skipped/blocked outcomes and discovery-limit details.
 6. `GET /api/crawl-runs/:id/assets` returns a page of asset summaries, a run-wide report, and filtered pagination metadata.
 7. `GET /api/crawl-runs/:id/archive.zip` streams a ZIP with URL-shaped pages/assets, rewritten known local references, screenshots, README, and a manifest. A crawl's depth-zero page is written to the root `index.html`.

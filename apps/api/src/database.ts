@@ -79,6 +79,7 @@ export class Database {
         browser_status INTEGER,
         browser_mime_type TEXT,
         browser_content_length INTEGER,
+        browser_error TEXT,
         source_stylesheets TEXT NOT NULL DEFAULT '[]',
         original_references TEXT NOT NULL DEFAULT '[]',
         size_bytes INTEGER,
@@ -89,6 +90,7 @@ export class Database {
         reference_count INTEGER NOT NULL DEFAULT 1,
         discovered_at TEXT NOT NULL,
         last_attempted_at TEXT,
+        downloaded_at TEXT,
         retry_count INTEGER NOT NULL DEFAULT 0,
         download_status TEXT NOT NULL CHECK(download_status IN ('pending', 'downloaded', 'failed', 'skipped', 'blocked')),
         archive_path TEXT,
@@ -212,6 +214,8 @@ export class Database {
       browser_status: "INTEGER",
       browser_mime_type: "TEXT",
       browser_content_length: "INTEGER",
+      browser_error: "TEXT",
+      downloaded_at: "TEXT",
       source_stylesheets: "TEXT NOT NULL DEFAULT '[]'",
       original_references: "TEXT NOT NULL DEFAULT '[]'"
     };
@@ -444,11 +448,13 @@ export class Database {
       browserStatus: null,
       browserMimeType: null,
       browserContentLength: null,
+      browserError: null,
       sizeBytes: null,
       width: null,
       height: null,
       discoveredAt: new Date().toISOString(),
       lastAttemptedAt: null,
+      downloadedAt: null,
       retryCount: 0,
       downloadStatus: "pending",
       archivePath: null,
@@ -458,14 +464,15 @@ export class Database {
       errorMessage: null
     };
     this.db.prepare(
-      "INSERT INTO crawl_assets (id, project_id, run_id, url, canonical_url, final_url, filename, extension, category, mime_type, http_status, content_encoding, size_bytes, width, height, source_pages, discovery_methods, source_stylesheets, original_references, reference_count, discovered_at, last_attempted_at, retry_count, download_status, archive_path, storage_path, sha256, duplicate_of_id, error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO crawl_assets (id, project_id, run_id, url, canonical_url, final_url, filename, extension, category, mime_type, http_status, content_encoding, size_bytes, width, height, source_pages, discovery_methods, source_stylesheets, original_references, reference_count, discovered_at, last_attempted_at, retry_count, download_status, archive_path, storage_path, sha256, duplicate_of_id, error_message, browser_error, downloaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       asset.id, asset.projectId, asset.runId, asset.url, asset.canonicalUrl, asset.finalUrl, asset.filename,
       asset.extension, asset.category, asset.mimeType, asset.httpStatus, asset.contentEncoding, asset.sizeBytes,
       asset.width, asset.height, JSON.stringify(asset.sourcePages), JSON.stringify(asset.discoveryMethods),
       JSON.stringify(asset.sourceStylesheets), JSON.stringify(asset.originalReferences), asset.referenceCount,
       asset.discoveredAt, asset.lastAttemptedAt, asset.retryCount, asset.downloadStatus,
-      asset.archivePath, asset.storagePath, asset.sha256, asset.duplicateOfId, asset.errorMessage
+      asset.archivePath, asset.storagePath, asset.sha256, asset.duplicateOfId, asset.errorMessage,
+      asset.browserError, asset.downloadedAt
     );
     return asset;
   }
@@ -491,21 +498,21 @@ export class Database {
 
   updateCrawlAsset(id: string, values: Partial<Pick<CrawlAsset,
     "finalUrl" | "filename" | "extension" | "category" | "mimeType" | "httpStatus" | "contentEncoding" |
-    "requestMethod" | "resourceType" | "initiatorType" | "referrerUrl" | "browserStatus" | "browserMimeType" | "browserContentLength" |
+    "requestMethod" | "resourceType" | "initiatorType" | "referrerUrl" | "browserStatus" | "browserMimeType" | "browserContentLength" | "browserError" |
     "discoveryMethods" | "sourceStylesheets" | "originalReferences" | "sizeBytes" | "width" | "height" |
-    "lastAttemptedAt" | "retryCount" | "downloadStatus" | "archivePath" | "storagePath" | "sha256" | "duplicateOfId" | "errorMessage"
+    "lastAttemptedAt" | "downloadedAt" | "retryCount" | "downloadStatus" | "archivePath" | "storagePath" | "sha256" | "duplicateOfId" | "errorMessage"
   >>): CrawlAsset | undefined {
     const existing = this.getCrawlAsset(id);
     if (!existing) return undefined;
     const next = { ...existing, ...values };
     this.db.prepare(
-      "UPDATE crawl_assets SET final_url = ?, filename = ?, extension = ?, category = ?, mime_type = ?, http_status = ?, content_encoding = ?, request_method = ?, resource_type = ?, initiator_type = ?, referrer_url = ?, browser_status = ?, browser_mime_type = ?, browser_content_length = ?, discovery_methods = ?, source_stylesheets = ?, original_references = ?, size_bytes = ?, width = ?, height = ?, last_attempted_at = ?, retry_count = ?, download_status = ?, archive_path = ?, storage_path = ?, sha256 = ?, duplicate_of_id = ?, error_message = ? WHERE id = ?"
+      "UPDATE crawl_assets SET final_url = ?, filename = ?, extension = ?, category = ?, mime_type = ?, http_status = ?, content_encoding = ?, request_method = ?, resource_type = ?, initiator_type = ?, referrer_url = ?, browser_status = ?, browser_mime_type = ?, browser_content_length = ?, browser_error = ?, discovery_methods = ?, source_stylesheets = ?, original_references = ?, size_bytes = ?, width = ?, height = ?, last_attempted_at = ?, downloaded_at = ?, retry_count = ?, download_status = ?, archive_path = ?, storage_path = ?, sha256 = ?, duplicate_of_id = ?, error_message = ? WHERE id = ?"
     ).run(
       next.finalUrl, next.filename, next.extension, next.category, next.mimeType, next.httpStatus, next.contentEncoding,
       next.requestMethod, next.resourceType, next.initiatorType, next.referrerUrl, next.browserStatus, next.browserMimeType,
-      next.browserContentLength, JSON.stringify(next.discoveryMethods), JSON.stringify(next.sourceStylesheets),
+      next.browserContentLength, next.browserError, JSON.stringify(next.discoveryMethods), JSON.stringify(next.sourceStylesheets),
       JSON.stringify(next.originalReferences), next.sizeBytes, next.width, next.height,
-      next.lastAttemptedAt, next.retryCount, next.downloadStatus,
+      next.lastAttemptedAt, next.downloadedAt, next.retryCount, next.downloadStatus,
       next.archivePath, next.storagePath, next.sha256, next.duplicateOfId, next.errorMessage, id
     );
     return next;
@@ -821,6 +828,7 @@ export class Database {
       browserStatus: row.browser_status == null ? null : Number(row.browser_status),
       browserMimeType: row.browser_mime_type == null ? null : String(row.browser_mime_type),
       browserContentLength: row.browser_content_length == null ? null : Number(row.browser_content_length),
+      browserError: row.browser_error == null ? null : String(row.browser_error),
       sizeBytes: row.size_bytes == null ? null : Number(row.size_bytes),
       width: row.width == null ? null : Number(row.width),
       height: row.height == null ? null : Number(row.height),
@@ -831,6 +839,7 @@ export class Database {
       referenceCount: Number(row.reference_count),
       discoveredAt: String(row.discovered_at),
       lastAttemptedAt: row.last_attempted_at == null ? null : String(row.last_attempted_at),
+      downloadedAt: row.downloaded_at == null ? null : String(row.downloaded_at),
       retryCount: Number(row.retry_count),
       downloadStatus: row.download_status as CrawlAsset["downloadStatus"],
       archivePath: row.archive_path == null ? null : String(row.archive_path),

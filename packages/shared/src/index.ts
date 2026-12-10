@@ -94,6 +94,7 @@ export interface CrawlAsset {
   browserStatus: number | null;
   browserMimeType: string | null;
   browserContentLength: number | null;
+  browserError: string | null;
   sizeBytes: number | null;
   width: number | null;
   height: number | null;
@@ -104,6 +105,7 @@ export interface CrawlAsset {
   referenceCount: number;
   discoveredAt: string;
   lastAttemptedAt: string | null;
+  downloadedAt: string | null;
   retryCount: number;
   downloadStatus: AssetDownloadStatus;
   archivePath: string | null;

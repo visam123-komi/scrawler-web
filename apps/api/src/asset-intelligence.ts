@@ -118,6 +118,53 @@ export function extractImageDimensions(data: Uint8Array, mimeType: string | null
   return null;
 }
 
+export function validateAssetContent(
+  data: Uint8Array,
+  category: AssetCategory,
+  mimeType: string | null,
+  extension: string | null
+): string | null {
+  const buffer = Buffer.from(data);
+  const mime = mimeType?.toLowerCase() ?? "";
+  const ext = extension?.toLowerCase() ?? "";
+  const genericMime = !mime || ["application/octet-stream", "binary/octet-stream", "text/plain"].includes(mime);
+  if (category === "image") {
+    const format = genericMime ? ext : mime;
+    if (format.includes("png") && buffer.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
+      return "INVALID_IMAGE_SIGNATURE";
+    }
+    if ((format.includes("jpeg") || format.includes("jpg")) &&
+      !(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)) {
+      return "INVALID_IMAGE_SIGNATURE";
+    }
+    if (format.includes("gif") && !["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6))) {
+      return "INVALID_IMAGE_SIGNATURE";
+    }
+    if (format.includes("webp") &&
+      (buffer.toString("ascii", 0, 4) !== "RIFF" || buffer.toString("ascii", 8, 12) !== "WEBP")) {
+      return "INVALID_IMAGE_SIGNATURE";
+    }
+    if (format.includes("svg")) {
+      const prefix = buffer.toString("utf8", 0, Math.min(buffer.length, 4096))
+        .replace(/^\uFEFF?\s*/, "")
+        .replace(/^(?:<\?xml\b[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg\b(?:[^>]*\[[\s\S]*?\]\s*)?[^>]*>\s*)?/i, "");
+      if (!/^<svg\b/i.test(prefix)) return "INVALID_IMAGE_SIGNATURE";
+    }
+  }
+  if (category === "font") {
+    const signature = buffer.toString("ascii", 0, 4);
+    if ((mime.includes("woff2") || ext === "woff2") && signature !== "wOF2") return "INVALID_FONT_SIGNATURE";
+    if (((mime.includes("woff") && !mime.includes("woff2")) || ext === "woff") && signature !== "wOFF") {
+      return "INVALID_FONT_SIGNATURE";
+    }
+    if ((mime.includes("otf") || ext === "otf") && signature !== "OTTO") return "INVALID_FONT_SIGNATURE";
+    if ((mime.includes("ttf") || ext === "ttf") && buffer.subarray(0, 4).toString("hex") !== "00010000") {
+      return "INVALID_FONT_SIGNATURE";
+    }
+  }
+  return null;
+}
+
 export function isSupportedAsset(category: AssetCategory): boolean {
   return category !== "unknown";
 }

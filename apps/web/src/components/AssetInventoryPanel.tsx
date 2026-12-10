@@ -574,6 +574,12 @@ export function AssetInventoryPanel({ runId, runStatus, pages }: AssetInventoryP
                   <dd>{selectedAsset.browserMimeType}</dd>
                 </div>
               )}
+              {selectedAsset.browserError && (
+                <div>
+                  <dt>Browser request error</dt>
+                  <dd className="asset-error-text">{selectedAsset.browserError}</dd>
+                </div>
+              )}
               {selectedAsset.sourceStylesheets.length > 0 && (
                 <div>
                   <dt>Source stylesheets</dt>
